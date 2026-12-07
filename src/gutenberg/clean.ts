@@ -8,7 +8,7 @@
  */
 
 import type { Book } from '../book/types';
-import { buildChapters, type Block } from './chapters';
+import { buildChapters, parseHeading, type Block } from './chapters';
 import { parseHeader } from './metadata';
 
 /** Thrown when the text is not a Project Gutenberg ebook (no start marker). */
@@ -66,17 +66,43 @@ function stripBracketed(text: string): string {
       const blank = text.indexOf('\n\n', open.index);
       end = blank < 0 ? text.length : blank;
     }
+    // Some books print a chapter's heading inside its illustration ("[Illustration: … Chapter I.]").
+    const lastLine = text
+      .slice(open.index + open[0].length, end)
+      .replace(/^:/u, '')
+      .replace(/\]$/u, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .pop();
+    if (/^\[Illustration/iu.test(open[0]) && lastLine !== undefined && parseHeading(lastLine) !== null) {
+      out += `\n\n${lastLine}\n\n`;
+    }
+    // "[Illustration: ] HOMER INVOKING THE MUSE": a caption left after the bracket, on the same line.
+    const lineEnd = text.indexOf('\n', end);
+    const restOfLine = text.slice(end, lineEnd < 0 ? text.length : lineEnd);
+    const atLineStart = open.index === 0 || text[open.index - 1] === '\n';
+    if (/^\[Illustration/iu.test(open[0]) && atLineStart && restOfLine.trim() !== '' && restOfLine.length <= 80) {
+      end += restOfLine.length;
+    }
     pos = end;
   }
   return out + text.slice(pos);
 }
 
-/** Cuts a trailing FOOTNOTES section (from its last heading to the end). */
-function stripFootnoteSection(lines: string[]): string[] {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (FOOTNOTES_HEADING.test(lines[i])) return lines.slice(0, i);
-  }
-  return lines;
+/**
+ * Removes FOOTNOTES sections: from each "FOOTNOTES:" line to the next chapter
+ * heading, or to the end of the book. Some books put the notes after every
+ * chapter, so a section is not assumed to run to the end. Removed lines become
+ * blank, which keeps the blocks around them apart.
+ */
+function stripFootnoteSections(lines: string[]): string[] {
+  let inNotes = false;
+  return lines.map((line, i) => {
+    if (FOOTNOTES_HEADING.test(line)) inNotes = true;
+    else if (inNotes && (i === 0 || lines[i - 1].trim() === '') && parseHeading(line) !== null) inNotes = false;
+    return inNotes ? '' : line;
+  });
 }
 
 /** Splits lines into blocks at blank lines. Each line is trimmed. */
@@ -120,7 +146,7 @@ export async function cleanGutenberg(raw: string, id: number): Promise<Book> {
   const after = lines.slice(start + 1);
   let end = after.findIndex((line) => END_MARKER.test(line));
   if (end < 0) end = after.findIndex((line) => FALLBACK_END.test(line));
-  const body = stripFootnoteSection(end < 0 ? after : after.slice(0, end));
+  const body = stripFootnoteSections(end < 0 ? after : after.slice(0, end));
 
   const meta = parseHeader(lines.slice(0, start));
   const title = meta.title ?? 'Untitled';

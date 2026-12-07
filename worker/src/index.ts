@@ -1,11 +1,10 @@
-import { cleanGutenberg } from '../../src/gutenberg/clean';
 import { handle, type BookCache } from './service';
-import { upstreamCatalogue, upstreamSource } from './upstream';
+import { mirrorSource } from './upstream';
 
 // Just the slice of the KV API used here, so no @cloudflare/workers-types is needed.
 interface KVNamespace {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
+  put(key: string, value: ArrayBuffer): Promise<void>;
 }
 
 interface Env {
@@ -16,18 +15,18 @@ interface Env {
 
 function kvCache(kv: KVNamespace): BookCache {
   return {
-    get: (id) => kv.get(`gutenberg:${id}`),
-    put: (id, json) => kv.put(`gutenberg:${id}`, json),
+    get: (id) => kv.get(`gutenberg-txt:${id}`, 'arrayBuffer'),
+    put: (id, bytes) => kv.put(`gutenberg-txt:${id}`, bytes),
   };
 }
+
+const source = mirrorSource();
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, {
       cache: kvCache(env.BOOKS),
-      source: upstreamSource,
-      catalogue: upstreamCatalogue,
-      clean: cleanGutenberg,
+      source,
       allowedOrigins: (env.ALLOWED_ORIGINS ?? '')
         .split(',')
         .map((o) => o.trim())

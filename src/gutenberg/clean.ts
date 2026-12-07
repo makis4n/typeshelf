@@ -8,7 +8,7 @@
  */
 
 import type { Book } from '../book/types';
-import { buildChapters, type Block } from './chapters';
+import { buildChapters, parseHeading, type Block } from './chapters';
 import { parseHeader } from './metadata';
 
 /** Thrown when the text is not a Project Gutenberg ebook (no start marker). */
@@ -65,6 +65,25 @@ function stripBracketed(text: string): string {
     if (end < 0) {
       const blank = text.indexOf('\n\n', open.index);
       end = blank < 0 ? text.length : blank;
+    }
+    // Some books print a chapter's heading inside its illustration ("[Illustration: … Chapter I.]").
+    const lastLine = text
+      .slice(open.index + open[0].length, end)
+      .replace(/^:/u, '')
+      .replace(/\]$/u, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .pop();
+    if (/^\[Illustration/iu.test(open[0]) && lastLine !== undefined && parseHeading(lastLine) !== null) {
+      out += `\n\n${lastLine}\n\n`;
+    }
+    // "[Illustration: ] HOMER INVOKING THE MUSE": a caption left after the bracket, on the same line.
+    const lineEnd = text.indexOf('\n', end);
+    const restOfLine = text.slice(end, lineEnd < 0 ? text.length : lineEnd);
+    const atLineStart = open.index === 0 || text[open.index - 1] === '\n';
+    if (/^\[Illustration/iu.test(open[0]) && atLineStart && restOfLine.trim() !== '' && restOfLine.length <= 80) {
+      end += restOfLine.length;
     }
     pos = end;
   }

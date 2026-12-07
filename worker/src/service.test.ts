@@ -1,55 +1,44 @@
 import { describe, expect, it } from 'vitest';
-import type { Book } from '../../src/book/types';
-import { handle, type CatalogueEntry, type Deps } from './service';
+import { handle, looksLikeGutenberg, MAX_BOOK_BYTES, type Deps } from './service';
 
 const ORIGIN = 'http://localhost:5173';
+const MARKER = '*** START OF THE PROJECT GUTENBERG EBOOK TEST ***';
 
-function makeBook(id: number): Book {
-  return {
-    id: `gutenberg:${id}`,
-    title: `Book ${id}`,
-    author: 'Someone',
-    language: 'en',
-    source: 'gutenberg',
-    fingerprint: 'abc',
-    chapters: [{ title: 'One', paragraphs: ['Hello.'] }],
-  };
+function toBuffer(text: string): ArrayBuffer {
+  const u = new TextEncoder().encode(text);
+  return u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
 }
+
+const bookText = (id: number) => `Title: Book ${id}\n\n${MARKER}\n\nHello.\n`;
 
 interface Fakes {
   deps: Deps;
-  store: Map<number, string>;
+  store: Map<number, ArrayBuffer>;
   fetchCalls: number[];
-  searchCalls: { query: string; limit: number }[];
 }
 
-function setup(overrides: Partial<Deps> = {}, opts: { missing?: number[]; delay?: boolean } = {}): Fakes {
-  const store = new Map<number, string>();
+function setup(
+  overrides: Partial<Deps> = {},
+  opts: { missing?: number[]; delay?: boolean; bytes?: ArrayBuffer } = {},
+): Fakes {
+  const store = new Map<number, ArrayBuffer>();
   const fetchCalls: number[] = [];
-  const searchCalls: { query: string; limit: number }[] = [];
   const deps: Deps = {
     cache: {
       get: async (id) => store.get(id) ?? null,
-      put: async (id, json) => void store.set(id, json),
+      put: async (id, bytes) => void store.set(id, bytes),
     },
     source: {
       fetchText: async (id) => {
         fetchCalls.push(id);
         if (opts.delay) await new Promise((r) => setTimeout(r, 5));
-        return opts.missing?.includes(id) ? null : `raw ${id}`;
+        return opts.missing?.includes(id) ? null : (opts.bytes ?? toBuffer(bookText(id)));
       },
     },
-    catalogue: {
-      search: async (query, limit): Promise<CatalogueEntry[]> => {
-        searchCalls.push({ query, limit });
-        return [{ id: 1, title: 'T', author: 'A', language: 'en' }];
-      },
-    },
-    clean: async (_raw, id) => makeBook(id),
     allowedOrigins: [ORIGIN],
     ...overrides,
   };
-  return { deps, store, fetchCalls, searchCalls };
+  return { deps, store, fetchCalls };
 }
 
 const get = (path: string, headers: Record<string, string> = {}) =>
@@ -60,12 +49,23 @@ describe('GET /books/:id', () => {
     const f = setup();
     const first = await handle(get('/books/84'), f.deps);
     expect(first.status).toBe(200);
-    expect(first.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(first.headers.get('content-type')).toBe('text/plain; charset=utf-8');
     expect(first.headers.get('cache-control')).toContain('immutable');
-    expect(await first.json()).toEqual(makeBook(84));
+    expect(await first.text()).toBe(bookText(84));
     const second = await handle(get('/books/84'), f.deps);
-    expect(await second.json()).toEqual(makeBook(84));
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe(bookText(84));
     expect(f.fetchCalls).toEqual([84]);
+  });
+
+  it('serves the exact source bytes, including non-ASCII UTF-8', async () => {
+    const text = `${MARKER}\n“Curly quotes” and café, naïve — done.\n`;
+    const source = toBuffer(text);
+    const f = setup({}, { bytes: source });
+    const res = await handle(get('/books/11'), f.deps);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array(source));
+    const cached = await handle(get('/books/11'), f.deps);
+    expect(new Uint8Array(await cached.arrayBuffer())).toEqual(new Uint8Array(source));
   });
 
   it('shares one upstream fetch between concurrent misses', async () => {
@@ -96,6 +96,7 @@ describe('GET /books/:id', () => {
     const f = setup({}, { missing: [5] });
     const res = await handle(get('/books/5'), f.deps);
     expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.json()).toEqual({ error: expect.any(String) });
     expect(f.store.size).toBe(0);
     await handle(get('/books/5'), f.deps);
@@ -108,7 +109,7 @@ describe('GET /books/:id', () => {
       source: {
         fetchText: async () => {
           if (fail) throw new Error('down');
-          return 'raw';
+          return toBuffer(bookText(9));
         },
       },
     });
@@ -120,15 +121,70 @@ describe('GET /books/:id', () => {
     expect((await handle(get('/books/9'), f.deps)).status).toBe(200);
   });
 
-  it('returns 422 when cleaning fails and does not cache', async () => {
-    const f = setup({
-      clean: async () => {
-        throw new Error('bad');
-      },
-    });
+  it('returns 422 when the text has no Gutenberg start marker, and does not cache it', async () => {
+    const f = setup({}, { bytes: toBuffer('<html>Not a book</html>') });
     const res = await handle(get('/books/3'), f.deps);
     expect(res.status).toBe(422);
+    expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.json()).toEqual({ error: expect.any(String) });
+    expect(f.store.size).toBe(0);
+  });
+
+  it('returns 422 for an empty body', async () => {
+    const f = setup({}, { bytes: new ArrayBuffer(0) });
+    expect((await handle(get('/books/3'), f.deps)).status).toBe(422);
+    expect(f.store.size).toBe(0);
+  });
+
+  it('returns 422 when the bytes exceed MAX_BOOK_BYTES, and does not cache them', async () => {
+    const big = new Uint8Array(MAX_BOOK_BYTES + 1);
+    big.set(new TextEncoder().encode(`${MARKER}\n`));
+    const f = setup({}, { bytes: big.buffer });
+    const res = await handle(get('/books/4'), f.deps);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: expect.any(String) });
+    expect(f.store.size).toBe(0);
+  });
+
+  it('accepts a book of exactly MAX_BOOK_BYTES', async () => {
+    const exact = new Uint8Array(MAX_BOOK_BYTES);
+    exact.set(new TextEncoder().encode(`${MARKER}\n`));
+    const f = setup({}, { bytes: exact.buffer });
+    expect((await handle(get('/books/4'), f.deps)).status).toBe(200);
+  });
+
+  it('accepts the "THIS PROJECT GUTENBERG" marker variant', async () => {
+    const f = setup({}, { bytes: toBuffer('*** START OF THIS PROJECT GUTENBERG EBOOK X ***\nText\n') });
+    expect((await handle(get('/books/6'), f.deps)).status).toBe(200);
+  });
+
+  it('accepts a marker preceded by a BOM', async () => {
+    const f = setup({}, { bytes: toBuffer(`﻿${MARKER}\nText\n`) });
+    expect((await handle(get('/books/6'), f.deps)).status).toBe(200);
+  });
+
+  it('accepts a marker preceded by a few header lines', async () => {
+    const header = 'The Project Gutenberg eBook of X\n\nTitle: X\nAuthor: Y\nLanguage: English\n\n';
+    const f = setup({}, { bytes: toBuffer(`${header}${MARKER}\nText\n`) });
+    expect((await handle(get('/books/6'), f.deps)).status).toBe(200);
+  });
+
+  it('matches the marker case-insensitively', async () => {
+    const f = setup({}, { bytes: toBuffer('*** start of the project gutenberg ebook x ***\nText\n') });
+    expect((await handle(get('/books/6'), f.deps)).status).toBe(200);
+  });
+
+  it('rejects a marker that is not at the start of a line', async () => {
+    const f = setup({}, { bytes: toBuffer(`see ${MARKER}\nText\n`) });
+    expect((await handle(get('/books/6'), f.deps)).status).toBe(422);
+  });
+
+  it('rejects a marker that only appears beyond the first 64 KiB', async () => {
+    const padding = 'filler line\n'.repeat(Math.ceil((64 * 1024) / 12) + 10);
+    const f = setup({}, { bytes: toBuffer(`${padding}${MARKER}\nText\n`) });
+    const res = await handle(get('/books/8'), f.deps);
+    expect(res.status).toBe(422);
     expect(f.store.size).toBe(0);
   });
 
@@ -141,43 +197,37 @@ describe('GET /books/:id', () => {
         },
       },
     });
-    expect((await handle(get('/books/2'), f.deps)).status).toBe(200);
+    const res = await handle(get('/books/2'), f.deps);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(bookText(2));
+  });
+
+  it('falls through to a fetch when the cache read fails', async () => {
+    const f = setup({
+      cache: {
+        get: async () => {
+          throw new Error('kv down');
+        },
+        put: async () => undefined,
+      },
+    });
+    const res = await handle(get('/books/2'), f.deps);
+    expect(res.status).toBe(200);
+    expect(f.fetchCalls).toEqual([2]);
   });
 });
 
-describe('GET /search', () => {
-  it('returns results with a short cache and passes a trimmed query and limit 20', async () => {
-    const f = setup();
-    const res = await handle(get('/search?q=%20moby%20dick%20'), f.deps);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([{ id: 1, title: 'T', author: 'A', language: 'en' }]);
-    expect(res.headers.get('cache-control')).not.toContain('immutable');
-    expect(f.searchCalls).toEqual([{ query: 'moby dick', limit: 20 }]);
+describe('looksLikeGutenberg', () => {
+  it('is true for a text with the marker and false for one without', () => {
+    expect(looksLikeGutenberg(toBuffer(`${MARKER}\n`))).toBe(true);
+    expect(looksLikeGutenberg(toBuffer('plain text'))).toBe(false);
   });
+});
 
-  it.each(['/search', '/search?q=', '/search?q=%20%20'])('requires q: %s', async (path) => {
-    const f = setup();
-    expect((await handle(get(path), f.deps)).status).toBe(400);
-    expect(f.searchCalls).toEqual([]);
-  });
-
-  it('rejects a query over 100 characters but accepts exactly 100', async () => {
-    const f = setup();
-    expect((await handle(get(`/search?q=${'a'.repeat(101)}`), f.deps)).status).toBe(400);
-    expect((await handle(get(`/search?q=${'a'.repeat(100)}`), f.deps)).status).toBe(200);
-  });
-
-  it('returns 502 when the catalogue fails', async () => {
-    const f = setup({
-      catalogue: {
-        search: async () => {
-          throw new Error('down');
-        },
-      },
-    });
-    const res = await handle(get('/search?q=x'), f.deps);
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: expect.any(String) });
+describe('removed routes', () => {
+  it('no longer serves /search', async () => {
+    const res = await handle(get('/search?q=moby'), setup().deps);
+    expect(res.status).toBe(404);
   });
 });
 

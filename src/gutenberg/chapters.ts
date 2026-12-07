@@ -53,6 +53,17 @@ const PROSE_WORDS = 8;
 const PROSE_LINE = 55;
 /** "THE END" only ends the book when less than this share of the text follows it. */
 const END_TAIL_SHARE = 0.15;
+/** …and when it holds fewer words of prose than this (a few pages). */
+const END_TAIL_PROSE_WORDS = 1000;
+/** A heading followed by this many words before the next heading starts the text: list entries are short. */
+const TEXT_AFTER_HEADING_WORDS = 100;
+/**
+ * A list that would remove more than this share of the book and more than
+ * `MAX_LIST_WORDS` words is not a list. The longest in 30 sample books is
+ * about 800 words and under 1% of its book.
+ */
+const MAX_LIST_SHARE = 0.1;
+const MAX_LIST_WORDS = 2000;
 /** An all-caps line used as a heading (the fallback for collections of tales). */
 const CAPS_HEADING_MAX = 60;
 const MIN_CAPS_CHAPTERS = 3;
@@ -186,12 +197,30 @@ const normalise = (line: string): string =>
     .toUpperCase();
 
 /**
+ * True when the heading at `at` opens text rather than sitting in a list:
+ * before the next heading comes prose, or at least `TEXT_AFTER_HEADING_WORDS`
+ * words. Short blocks may come first (an epigraph, a letter's address and
+ * date), and verse counts by its length. A list never has prose between two
+ * entries: prose ends it.
+ */
+function textFollows(blocks: Block[], at: number): boolean {
+  let words = 0;
+  for (let i = at + 1; i < blocks.length && words < TEXT_AFTER_HEADING_WORDS; i++) {
+    if (headingOfBlock(blocks[i]) !== null || LIST_LINE.test(blocks[i][0])) break;
+    if (isProse(blocks[i])) return true;
+    words += wordCount(blocks[i].join(' '));
+  }
+  return words >= TEXT_AFTER_HEADING_WORDS;
+}
+
+/**
  * Removes one list that starts at `start` (a "CONTENTS" or "ILLUSTRATIONS"
  * block) and the short entries after it. The list ends at prose, at a line
- * that repeats one of its entries, or at a heading it already listed that is
- * followed by prose: that is where the text really starts. Headings right
- * before that point open the text too and are kept. Nothing is removed unless
- * at least three entries follow.
+ * that repeats one of its entries, or at a heading it already listed that text
+ * follows (see `textFollows`): that is where the text really starts. Headings
+ * right before that point open the text too and are kept. Nothing is removed
+ * unless at least three entries follow, nor when no sign of where the text
+ * starts was found (the list would run to the end, or be far too long).
  *
  * @param titles Entries of earlier contents lists, which also mark where the text
  *   starts; receives this list's entries that are not headings ("Kaa’s Hunting"),
@@ -215,9 +244,8 @@ function dropList(blocks: Block[], start: number, titles: Set<string>): Block[] 
     if (LIST_LINE.test(block[0])) break; // the next list starts here
     const first = parseHeading(block[0]);
     const named = block.length === 1 && (entryTitles.has(normalise(block[0])) || titles.has(normalise(block[0])));
-    const proseFollows =
-      isProse(blocks[end + 1]) || (blocks[end + 1] !== undefined && isSubtitle(blocks[end + 1]) && isProse(blocks[end + 2]));
-    const atText = named || (first !== null ? seenHeadings.has(first.label.toUpperCase()) && proseFollows : isProse(block));
+    const atText =
+      named || (first !== null ? seenHeadings.has(first.label.toUpperCase()) && textFollows(blocks, end) : isProse(block));
     if (atText) {
       // A heading of another kind just before ("PART I" before "CHAPTER I") opens the text too,
       // and so may one above that of yet another kind. Entries of a list brought back this way
@@ -235,7 +263,12 @@ function dropList(blocks: Block[], start: number, titles: Set<string>): Block[] 
     block.forEach(note);
     entries += block.length;
   }
-  if (entries < 3) return null;
+  // No sign of where the text starts: a list near the front that runs to the end, or one far larger
+  // than lists are. Keeping it costs a page of clutter; removing it could cost the book.
+  const removed = blocks.slice(start, end);
+  const ranToEnd = end === blocks.length && start < blocks.length / 2;
+  const tooBig = size(removed) > MAX_LIST_SHARE * size(blocks) && wordCount(removed.flat().join(' ')) > MAX_LIST_WORDS;
+  if (entries < 3 || ranToEnd || tooBig) return null;
   if (!/illustrations/iu.test(blocks[start][0])) for (const title of entryTitles) titles.add(title);
   return [...blocks.slice(0, start), ...blocks.slice(end)];
 }
@@ -268,7 +301,12 @@ function dropPageListings(blocks: Block[]): Block[] {
   return blocks.filter((block) => !block.every((line) => PAGE_NUMBER_LINE.test(line)));
 }
 
-/** Cuts the book at its last "THE END" when only a little follows it (advertisements, a colophon). */
+/**
+ * Cuts the book at its last "THE END" when only a little follows it
+ * (advertisements, a colophon). What follows is kept when it holds pages of
+ * prose: a volume can hold a second work after the first one's "THE END"
+ * (Walden, then "On the Duty of Civil Disobedience").
+ */
 function cutAtEnd(blocks: Block[]): Block[] {
   let index = -1;
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -278,9 +316,9 @@ function cutAtEnd(blocks: Block[]): Block[] {
     }
   }
   if (index < 0) return blocks;
-  const size = (part: Block[]) => part.reduce((sum, block) => sum + block.join(' ').length, 0);
-  const tail = size(blocks.slice(index + 1));
-  return tail < END_TAIL_SHARE * size(blocks) ? blocks.slice(0, index) : blocks;
+  const tail = blocks.slice(index + 1);
+  const tailProse = tail.filter((block) => isProse(block)).reduce((sum, block) => sum + wordCount(block.join(' ')), 0);
+  return size(tail) < END_TAIL_SHARE * size(blocks) && tailProse < END_TAIL_PROSE_WORDS ? blocks.slice(0, index) : blocks;
 }
 
 /** Joins wrapped lines with one space; a line ending in a hyphen is joined without one. */
@@ -297,6 +335,8 @@ export function joinLines(lines: readonly string[]): string {
 
 const hasContent = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
 const wordCount = (text: string): number => text.split(/\s+/u).length;
+/** Characters in the blocks, for comparing parts of a book. */
+const size = (blocks: readonly Block[]): number => blocks.reduce((sum, block) => sum + block.join(' ').length, 0);
 /** A line of a title page ("by Jane Austen,", "PRIDE. and PREJUDICE"): short, and not a sentence. */
 const isTitlePageLine = (text: string): boolean => wordCount(text) < 16 && !/[.!?…"”’]$/u.test(text);
 

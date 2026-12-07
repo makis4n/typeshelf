@@ -778,3 +778,245 @@ describe('cleanGutenberg real-book layouts', () => {
     });
   });
 });
+
+describe('review blockers (7 Dec 2026)', () => {
+  const chaptersOf = async (body: string) => (await cleanGutenberg(file(body), 1)).chapters;
+  const titlesOf = async (body: string): Promise<string[]> => (await chaptersOf(body)).map((c) => c.title);
+  const textOf = async (body: string): Promise<string> =>
+    (await chaptersOf(body)).flatMap((c) => c.paragraphs).join('\n');
+
+  const travel =
+    'It was a fine morning in the village when the travellers set out on their long\n' +
+    'journey, and the road wound away before them through the green fields.';
+  const travelText =
+    'It was a fine morning in the village when the travellers set out on their long journey, and the road wound away before them through the green fields.';
+  const chapter = (numeral: string): string => `CHAPTER ${numeral}\n\n${travel}\n\n${travel}`;
+
+  /** A wrapped paragraph of prose with `words` words, lines about 70 characters wide. */
+  const wrapped = (tag: string, words: number): string => {
+    const all = Array.from({ length: words }, (_, i) => (i === 0 ? tag : 'water'));
+    const lines: string[] = [];
+    let line = '';
+    for (const word of all) {
+      if (line !== '' && line.length + word.length + 1 > 70) {
+        lines.push(line);
+        line = word;
+      } else line = line === '' ? word : `${line} ${word}`;
+    }
+    lines.push(`${line}.`);
+    return lines.join('\n');
+  };
+  const wrappedParagraphs = (tag: string, count: number, words = 60): string[] =>
+    Array.from({ length: count }, (_, i) => wrapped(`${tag}${i + 1}`, words));
+
+  describe('footnote sections stop at the next chapter', () => {
+    it('keeps every chapter when one chapter ends with a FOOTNOTES section', async () => {
+      const body = [
+        chapter('I'),
+        `${chapter('II')}\n\nFOOTNOTES:\n\n[1] A note about the village.`,
+        chapter('III'),
+        chapter('IV'),
+        chapter('V'),
+      ].join('\n\n');
+      const book = await chaptersOf(body);
+      expect(book.map((c) => c.title)).toEqual(['CHAPTER I', 'CHAPTER II', 'CHAPTER III', 'CHAPTER IV', 'CHAPTER V']);
+      for (const c of book) expect(c.paragraphs).toEqual([travelText, travelText]);
+      expect(await textOf(body)).not.toContain('A note about the village');
+    });
+
+    it('keeps every chapter when notes follow two different chapters', async () => {
+      const body = [
+        chapter('I'),
+        `${chapter('II')}\n\nFOOTNOTES:\n\n[1] First note about the village.`,
+        chapter('III'),
+        `${chapter('IV')}\n\nFOOTNOTES:\n\n[2] Second note about the river.`,
+        chapter('V'),
+      ].join('\n\n');
+      expect(await titlesOf(body)).toEqual(['CHAPTER I', 'CHAPTER II', 'CHAPTER III', 'CHAPTER IV', 'CHAPTER V']);
+      const text = await textOf(body);
+      expect(text).not.toContain('First note');
+      expect(text).not.toContain('Second note');
+    });
+  });
+
+  describe('THE END followed by a second work', () => {
+    const firstWork = ['I', 'II', 'III', 'IV'].flatMap((n) => [`CHAPTER ${n}`, ...wrappedParagraphs(`first${n}x`, 40)]);
+
+    it('keeps a second work of more than 1,000 words of prose after THE END', async () => {
+      const second = wrappedParagraphs('civil', 20); // 1,200 words, under 15% of the book
+      const body = [...firstWork, 'THE END', 'ON THE DUTY OF CIVIL DISOBEDIENCE', ...second].join('\n\n');
+      const text = await textOf(body);
+      expect(text).toContain('civil1 water');
+      expect(text).toContain('civil20 water');
+      expect(text).toContain('THE END');
+      expect((await titlesOf(body)).length).toBeGreaterThan(0);
+    });
+
+    it('still cuts the book at THE END when only a short advert follows', async () => {
+      const advert = ['Also by the same author.', 'Novels\nStories\nEssays', 'Buy these books at your local bookshop today.'];
+      const body = [...firstWork, 'THE END', ...advert].join('\n\n');
+      const text = await textOf(body);
+      expect(text).toContain('firstIVx40 water');
+      expect(text).not.toContain('THE END');
+      expect(text).not.toContain('Also by the same author');
+      expect(text).not.toContain('bookshop');
+    });
+  });
+
+  describe('contents lists whose text does not open with prose', () => {
+    const stanza = [
+      'Of Man’s first disobedience, and the fruit',
+      'Of that forbidden tree whose mortal taste',
+      'Brought death into the World, and all our woe,',
+      'With loss of Eden, till one greater Man',
+      'Restore us, and regain the blissful seat,',
+    ].join('\n');
+    const stanzaLines = stanza.split('\n').map((line) => line.replace(/\s+/gu, ' '));
+    const book = (title: string): string => `${title}\n\n${stanza}\n\n${stanza}\n\n${stanza}`;
+
+    it('keeps a verse book whose books are listed in the contents', async () => {
+      const body = [
+        'PARADISE LOST',
+        'by John Milton',
+        'CONTENTS\nBOOK I.\nBOOK II.\nBOOK III.',
+        book('BOOK I.'),
+        book('BOOK II.'),
+        book('BOOK III.'),
+      ].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result.map((c) => c.title)).toEqual(['BOOK I', 'BOOK II', 'BOOK III']);
+      for (const c of result) {
+        expect(c.paragraphs).toHaveLength(3);
+        expect(c.paragraphs[0]).toBe(stanzaLines.join(' '));
+      }
+    });
+
+    it('still finds the books of a verse book with no contents', async () => {
+      const body = ['PARADISE LOST', 'by John Milton', book('BOOK I.'), book('BOOK II.'), book('BOOK III.')].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result.map((c) => c.title)).toEqual(['BOOK I', 'BOOK II', 'BOOK III']);
+      expect(result[0].paragraphs).toHaveLength(3);
+    });
+
+    it('keeps the stanzas of poems listed with dot leaders and page numbers', async () => {
+      const rain = [
+        'The rain is falling all around,',
+        'It falls on field and tree,',
+        'It rains on the umbrellas here,',
+        'And on the ships at sea.',
+      ].join('\n');
+      const poem = (numeral: string, name: string): string => `${numeral}.\n\n${name}.\n\n${rain}\n\n${rain}`;
+      const body = [
+        'POEMS',
+        'by A Poet',
+        'CONTENTS\n\nI. The Rainy Day ..... 3\nII. The Wind ..... 5\nIII. The Moon ..... 7',
+        poem('I', 'THE RAINY DAY'),
+        poem('II', 'THE WIND'),
+        poem('III', 'THE MOON'),
+      ].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result).toHaveLength(3);
+      expect(result.map((c) => c.title)).toEqual(['I: THE RAINY DAY.', 'II: THE WIND.', 'III: THE MOON.']);
+      for (const c of result) {
+        expect(c.paragraphs).toEqual([rain.replace(/\n/gu, ' '), rain.replace(/\n/gu, ' ')]);
+      }
+    });
+
+    it('keeps a chapter whose verse epigraph comes before its prose', async () => {
+      const body = [
+        'THE TALE',
+        'CONTENTS\nCHAPTER I.\nCHAPTER II.\nCHAPTER III.',
+        'CHAPTER I.',
+        'Lay a garland on my hearse\nOf the dismal yew;',
+        '—The Maid’s Tragedy.',
+        travel,
+        travel,
+        chapter('II').replace('CHAPTER II', 'CHAPTER II.'),
+        chapter('III').replace('CHAPTER III', 'CHAPTER III.'),
+      ].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result.map((c) => c.title)).toEqual(['CHAPTER I', 'CHAPTER II', 'CHAPTER III']);
+      expect(result[0].paragraphs).toEqual([
+        'Lay a garland on my hearse Of the dismal yew;',
+        '—The Maid’s Tragedy.',
+        travelText,
+        travelText,
+      ]);
+      expect(result[1].paragraphs).toEqual([travelText, travelText]);
+    });
+
+    it('keeps letters whose address and date come before the prose, with plain titles', async () => {
+      const letter = (n: number): string =>
+        [
+          `Letter ${n}`,
+          '_To Mrs. Saville, England._',
+          'St. Petersburgh, Dec. 11th, 17—.',
+          `${travel} Letter ${n} ends here.`,
+        ].join('\n\n');
+      const body = [
+        'FRANKENSTEIN',
+        'CONTENTS\nLetter 1\nLetter 2\nLetter 3\nLetter 4',
+        letter(1),
+        letter(2),
+        letter(3),
+        letter(4),
+      ].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result.map((c) => c.title)).toEqual(['Letter 1', 'Letter 2', 'Letter 3', 'Letter 4']);
+      for (const c of result) {
+        expect(c.paragraphs[0]).toBe('To Mrs. Saville, England.');
+        expect(c.paragraphs[1]).toBe('St. Petersburgh, Dec. 11th, 17—.');
+        expect(c.paragraphs).toHaveLength(3);
+      }
+    });
+  });
+
+  describe('lists that are kept or removed by position', () => {
+    it('removes a contents list at the end of a book (TABLE DES MATIÈRES)', async () => {
+      const body = [
+        'Chapitre I',
+        ...wrappedParagraphs('un', 3),
+        'Chapitre II',
+        ...wrappedParagraphs('deux', 3),
+        'Chapitre III',
+        ...wrappedParagraphs('trois', 3),
+        'TABLE DES MATIÈRES',
+        'Chapitre I. Le départ\nChapitre II. La tempête\nChapitre III. Le retour',
+      ].join('\n\n');
+      const result = await chaptersOf(body);
+      expect(result.map((c) => c.title)).toEqual(['Chapitre I', 'Chapitre II', 'Chapitre III']);
+      const text = await textOf(body);
+      expect(text).not.toContain('Le départ');
+      expect(text).not.toContain('TABLE DES MATIÈRES');
+    });
+
+    it('keeps a list near the front that runs to the end without finding the text', async () => {
+      const body = ['CONTENTS', 'Alpha\nBeta\nGamma', 'Delta', 'Epsilon', 'Zeta'].join('\n\n');
+      const text = await textOf(body);
+      expect(text).toContain('Alpha Beta Gamma');
+    });
+
+    it('keeps a list that is over 2,000 words and over 10% of the book', async () => {
+      const entries = Array.from({ length: 300 }, (_, i) => `Entry${i} of the long list of things`);
+      const body = [
+        'CONTENTS',
+        entries.slice(0, 3).join('\n'),
+        ...entries.slice(3),
+        ...wrappedParagraphs('tail', 2, 30),
+      ].join('\n\n');
+      const text = await textOf(body);
+      expect(text).toContain('Entry150 of the long list of things');
+      expect(text).toContain('tail2 water');
+    });
+
+    it('removes a short list at the front of the same shape', async () => {
+      const entries = Array.from({ length: 20 }, (_, i) => `Entry${i} of the short list`);
+      const body = ['CONTENTS', entries.slice(0, 3).join('\n'), ...entries.slice(3), ...wrappedParagraphs('tail', 2, 30)].join(
+        '\n\n',
+      );
+      const text = await textOf(body);
+      expect(text).not.toContain('Entry10');
+      expect(text).toContain('tail2 water');
+    });
+  });
+});

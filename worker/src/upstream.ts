@@ -1,4 +1,4 @@
-import { MAX_BOOK_BYTES, type BookSource } from './service';
+import { BookTooLargeError, MAX_BOOK_BYTES, type BookSource } from './service';
 
 /**
  * Project Gutenberg asks automated tools to use its mirrors, never
@@ -19,11 +19,48 @@ const TIMEOUT_MS = 20_000;
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 /**
+ * Reads a response body, but stops as soon as it passes `MAX_BOOK_BYTES`: a
+ * body sent in chunks has no content-length to check first.
+ *
+ * @throws BookTooLargeError When the declared or the actual length is over the limit.
+ */
+async function readCapped(response: Response, id: number): Promise<ArrayBuffer> {
+  if (Number(response.headers.get('content-length')) > MAX_BOOK_BYTES) {
+    await response.body?.cancel();
+    throw new BookTooLargeError(id);
+  }
+  if (response.body === null) return new ArrayBuffer(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BOOK_BYTES) {
+      await reader.cancel();
+      throw new BookTooLargeError(id);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
+/**
  * Fetches from each mirror in turn until one has the book.
  *
  * Resolves to `null` only when every mirror answers 404, since a mirror can be
  * a day behind on new books. Rejects when no mirror has it and at least one
- * failed, so the request can be retried later instead of saying "not found".
+ * failed, so the request can be retried later instead of saying "not found",
+ * and with `BookTooLargeError` as soon as a mirror's copy is too large.
+ * Redirects are not followed: one could lead to www.gutenberg.org, which
+ * automated tools must not use. A redirect counts as a failed mirror.
  *
  * @param fetchFn The fetch to use; the global one by default.
  * @param mirrors URL builders, tried in order.
@@ -36,20 +73,18 @@ export function mirrorSource(fetchFn: Fetch = fetch, mirrors = MIRRORS): BookSou
         try {
           const response = await fetchFn(url(id), {
             headers: { 'user-agent': USER_AGENT },
+            redirect: 'manual',
             signal: AbortSignal.timeout(TIMEOUT_MS),
           });
           if (response.status === 404) continue;
           if (!response.ok) {
+            await response.body?.cancel();
             failed = true;
             continue;
           }
-          const length = Number(response.headers.get('content-length'));
-          if (length > MAX_BOOK_BYTES) {
-            await response.body?.cancel();
-            throw new Error(`book ${id} is ${length} bytes`);
-          }
-          return await response.arrayBuffer();
-        } catch {
+          return await readCapped(response, id);
+        } catch (error) {
+          if (error instanceof BookTooLargeError) throw error;
           failed = true;
         }
       }

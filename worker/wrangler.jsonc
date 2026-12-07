@@ -2,6 +2,8 @@
   "name": "typeshelf-books",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
+  // Workers Logs records the KV failures the service logs (Free plan: 200,000 events a day, kept 3 days).
+  "observability": { "enabled": true },
   "kv_namespaces": [
     {
       "binding": "BOOKS",

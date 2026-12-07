@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { handle, looksLikeGutenberg, MAX_BOOK_BYTES, type Deps } from './service';
+import { describe, expect, it, vi } from 'vitest';
+import { BookTooLargeError, handle, IsolateMemory, looksLikeGutenberg, MAX_BOOK_BYTES, type Deps } from './service';
 
 const ORIGIN = 'http://localhost:5173';
 const MARKER = '*** START OF THE PROJECT GUTENBERG EBOOK TEST ***';
@@ -15,12 +15,21 @@ interface Fakes {
   deps: Deps;
   store: Map<number, ArrayBuffer>;
   fetchCalls: number[];
+  memory: IsolateMemory;
+  logs: string[];
+  clock: { now: number };
 }
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 function setup(
   overrides: Partial<Deps> = {},
-  opts: { missing?: number[]; delay?: boolean; bytes?: ArrayBuffer } = {},
+  opts: { missing?: number[]; delay?: boolean; bytes?: ArrayBuffer; maxBytes?: number } = {},
 ): Fakes {
+  const clock = { now: 1_000_000 };
+  const memory = new IsolateMemory(opts.maxBytes, () => clock.now);
+  const logs: string[] = [];
   const store = new Map<number, ArrayBuffer>();
   const fetchCalls: number[] = [];
   const deps: Deps = {
@@ -35,10 +44,12 @@ function setup(
         return opts.missing?.includes(id) ? null : (opts.bytes ?? toBuffer(bookText(id)));
       },
     },
+    memory,
+    log: (line) => void logs.push(line),
     allowedOrigins: [ORIGIN],
     ...overrides,
   };
-  return { deps, store, fetchCalls };
+  return { deps, store, fetchCalls, memory, logs, clock };
 }
 
 const get = (path: string, headers: Record<string, string> = {}) =>
@@ -92,13 +103,17 @@ describe('GET /books/:id', () => {
     expect((await handle(get('/books/9999999'), f.deps)).status).toBe(200);
   });
 
-  it('returns 404 for an unknown book and does not cache it', async () => {
+  it('returns 404 for an unknown book, keeps it out of KV and remembers it for an hour', async () => {
     const f = setup({}, { missing: [5] });
     const res = await handle(get('/books/5'), f.deps);
     expect(res.status).toBe(404);
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=3600');
     expect(await res.json()).toEqual({ error: expect.any(String) });
     expect(f.store.size).toBe(0);
+    const again = await handle(get('/books/5'), f.deps);
+    expect(again.status).toBe(404);
+    expect(f.fetchCalls).toEqual([5]);
+    f.clock.now += HOUR + 1;
     await handle(get('/books/5'), f.deps);
     expect(f.fetchCalls).toEqual([5, 5]);
   });
@@ -115,20 +130,27 @@ describe('GET /books/:id', () => {
     });
     const res = await handle(get('/books/9'), f.deps);
     expect(res.status).toBe(502);
+    expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.json()).toEqual({ error: expect.any(String) });
     expect(f.store.size).toBe(0);
     fail = false;
     expect((await handle(get('/books/9'), f.deps)).status).toBe(200);
   });
 
-  it('returns 422 when the text has no Gutenberg start marker, and does not cache it', async () => {
+  it('returns 422 when the text has no Gutenberg start marker, keeps it out of KV and remembers it for a day', async () => {
     const f = setup({}, { bytes: toBuffer('<html>Not a book</html>') });
     const res = await handle(get('/books/3'), f.deps);
     expect(res.status).toBe(422);
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
     expect(await res.json()).toEqual({ error: expect.any(String) });
     expect(f.store.size).toBe(0);
+    f.clock.now += DAY - 1;
+    expect((await handle(get('/books/3'), f.deps)).status).toBe(422);
+    expect(f.fetchCalls).toEqual([3]);
+    f.clock.now += 2;
+    await handle(get('/books/3'), f.deps);
+    expect(f.fetchCalls).toEqual([3, 3]);
   });
 
   it('returns 422 for an empty body', async () => {
@@ -214,6 +236,214 @@ describe('GET /books/:id', () => {
     const res = await handle(get('/books/2'), f.deps);
     expect(res.status).toBe(200);
     expect(f.fetchCalls).toEqual([2]);
+  });
+});
+
+describe('memory and failure handling', () => {
+  const failingPut = (): Partial<Deps> => ({
+    cache: {
+      get: async () => null,
+      put: async () => {
+        throw new Error('kv put limit');
+      },
+    },
+  });
+
+  it('serves a book from memory after a KV hit, without another KV read', async () => {
+    const f = setup();
+    let reads = 0;
+    const bytes = toBuffer(bookText(12));
+    f.deps.cache = {
+      get: async () => {
+        reads += 1;
+        return bytes;
+      },
+      put: async () => undefined,
+    };
+    expect((await handle(get('/books/12'), f.deps)).status).toBe(200);
+    const second = await handle(get('/books/12'), f.deps);
+    expect(await second.text()).toBe(bookText(12));
+    expect(reads).toBe(1);
+    expect(f.fetchCalls).toEqual([]);
+  });
+
+  it('logs one kv_write_failed line and fetches once for 10 requests when the KV put rejects', async () => {
+    const f = setup(failingPut());
+    for (let i = 0; i < 10; i++) {
+      const res = await handle(get('/books/21'), f.deps);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(bookText(21));
+    }
+    expect(f.fetchCalls).toEqual([21]);
+    expect(f.logs).toHaveLength(1);
+    expect(JSON.parse(f.logs[0])).toEqual({ event: 'kv_write_failed', id: 21, error: 'kv put limit' });
+  });
+
+  it('logs kv_read_failed and fetches once for 10 requests when the KV get rejects', async () => {
+    const f = setup({
+      cache: {
+        get: async () => {
+          throw new Error('kv read limit');
+        },
+        put: async () => undefined,
+      },
+    });
+    for (let i = 0; i < 10; i++) expect((await handle(get('/books/22'), f.deps)).status).toBe(200);
+    expect(f.fetchCalls).toEqual([22]);
+    expect(f.logs).toHaveLength(1);
+    expect(JSON.parse(f.logs[0])).toEqual({ event: 'kv_read_failed', id: 22, error: 'kv read limit' });
+  });
+
+  it('falls back to console.error when no log is given', async () => {
+    const f = setup(failingPut());
+    f.deps.log = undefined;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await handle(get('/books/23'), f.deps)).status).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(spy.mock.calls[0][0])).event).toBe('kv_write_failed');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('fetches a missing id once in 10 requests within the hour, and once more after it', async () => {
+    const f = setup({}, { missing: [31] });
+    for (let i = 0; i < 10; i++) expect((await handle(get('/books/31'), f.deps)).status).toBe(404);
+    expect(f.fetchCalls).toEqual([31]);
+    f.clock.now += HOUR + 1;
+    expect((await handle(get('/books/31'), f.deps)).status).toBe(404);
+    expect(f.fetchCalls).toEqual([31, 31]);
+  });
+
+  it('does not remember a 502: the next request fetches again', async () => {
+    let calls = 0;
+    const f = setup({
+      source: {
+        fetchText: async () => {
+          calls += 1;
+          throw new Error('down');
+        },
+      },
+    });
+    await handle(get('/books/32'), f.deps);
+    await handle(get('/books/32'), f.deps);
+    expect(calls).toBe(2);
+  });
+
+  it('maps BookTooLargeError to 422 "Book is too large" and remembers it for a day', async () => {
+    let calls = 0;
+    const f = setup({
+      source: {
+        fetchText: async (id) => {
+          calls += 1;
+          throw new BookTooLargeError(id);
+        },
+      },
+    });
+    const res = await handle(get('/books/33'), f.deps);
+    expect(res.status).toBe(422);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(await res.json()).toEqual({ error: 'Book is too large' });
+    await handle(get('/books/33'), f.deps);
+    expect(calls).toBe(1);
+    f.clock.now += DAY + 1;
+    await handle(get('/books/33'), f.deps);
+    expect(calls).toBe(2);
+  });
+
+  it('keeps a remembered failure out of the in-flight and KV paths (no KV read)', async () => {
+    const f = setup({}, { missing: [34] });
+    let reads = 0;
+    f.deps.cache = { get: async () => (reads++, null), put: async () => undefined };
+    await handle(get('/books/34'), f.deps);
+    await handle(get('/books/34'), f.deps);
+    expect(reads).toBe(1);
+  });
+
+  it('keeps the error cache-control no-store for 400, 405 and 502', async () => {
+    const f = setup({
+      source: {
+        fetchText: async () => {
+          throw new Error('down');
+        },
+      },
+    });
+    expect((await handle(get('/books/abc'), f.deps)).headers.get('cache-control')).toBe('no-store');
+    const post = await handle(new Request('https://books.test/books/1', { method: 'POST' }), f.deps);
+    expect(post.headers.get('cache-control')).toBe('no-store');
+    expect((await handle(get('/books/35'), f.deps)).headers.get('cache-control')).toBe('no-store');
+  });
+
+  describe('LRU by bytes', () => {
+    const size = toBuffer(bookText(41)).byteLength; // every test book has the same length for 2-digit ids
+    const fromMemory = async (f: Fakes, id: number) => {
+      const before = f.fetchCalls.length;
+      await handle(get(`/books/${id}`), f.deps);
+      return f.fetchCalls.length === before;
+    };
+
+    it('evicts the least recently used book when the byte limit is passed', async () => {
+      const f = setup({}, { maxBytes: size * 2 });
+      f.deps.cache = { get: async () => null, put: async () => undefined };
+      await handle(get('/books/41'), f.deps);
+      await handle(get('/books/42'), f.deps);
+      await handle(get('/books/43'), f.deps); // evicts 41
+      expect(f.fetchCalls).toEqual([41, 42, 43]);
+      expect(await fromMemory(f, 43)).toBe(true);
+      expect(await fromMemory(f, 42)).toBe(true);
+      expect(await fromMemory(f, 41)).toBe(false);
+    });
+
+    it('refreshes recency when a book is read again', async () => {
+      const f = setup({}, { maxBytes: size * 2 });
+      f.deps.cache = { get: async () => null, put: async () => undefined };
+      await handle(get('/books/41'), f.deps);
+      await handle(get('/books/42'), f.deps);
+      await handle(get('/books/41'), f.deps); // 42 is now the oldest
+      await handle(get('/books/43'), f.deps); // evicts 42
+      expect(await fromMemory(f, 41)).toBe(true);
+      expect(await fromMemory(f, 43)).toBe(true);
+      expect(await fromMemory(f, 42)).toBe(false);
+    });
+
+    it('serves a book bigger than maxBytes but does not keep it', async () => {
+      const f = setup({}, { maxBytes: size - 1 });
+      f.deps.cache = { get: async () => null, put: async () => undefined };
+      const res = await handle(get('/books/41'), f.deps);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(bookText(41));
+      expect(f.memory.book(41)).toBeNull();
+      await handle(get('/books/41'), f.deps);
+      expect(f.fetchCalls).toEqual([41, 41]);
+    });
+
+    it('keeps a book of exactly maxBytes', async () => {
+      const f = setup({}, { maxBytes: size });
+      await handle(get('/books/41'), f.deps);
+      expect(f.memory.book(41)).not.toBeNull();
+    });
+  });
+
+  describe('failure cap', () => {
+    const notFound = { ok: false, status: 404, error: 'Book not found' } as const;
+
+    it('drops the oldest remembered failure past 10,000', () => {
+      const clock = { now: 0 };
+      const memory = new IsolateMemory(undefined, () => clock.now);
+      for (let id = 1; id <= 10_000; id++) memory.keepFailure(id, notFound);
+      expect(memory.failure(1)).not.toBeNull();
+      memory.keepFailure(10_001, notFound);
+      expect(memory.failure(1)).toBeNull();
+      expect(memory.failure(2)).not.toBeNull();
+      expect(memory.failure(10_001)).not.toBeNull();
+    });
+
+    it('does not remember a 502', () => {
+      const memory = new IsolateMemory();
+      memory.keepFailure(1, { ok: false, status: 502, error: 'x' });
+      expect(memory.failure(1)).toBeNull();
+    });
   });
 });
 

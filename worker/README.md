@@ -14,7 +14,16 @@ Routes: `GET /books/:id` (the raw UTF-8 text) and `GET /health`.
   of CPU, and cleaning a novel takes 12–65 ms. The browser cleans the text
   with `src/gutenberg/clean.ts`, the same code it uses for imports. The text
   must have Gutenberg's start marker and be at most 16 MiB, or it is refused
-  and not cached.
+  and not stored in KV.
+- **What it keeps.** Books stay in KV for 30 days, so the Free plan's 1 GB
+  never fills for good. Each isolate also keeps the last 32 MB of books it
+  served, and remembers a missing book for an hour and a refused one for a
+  day. That memory spares KV's daily limits (100,000 reads, 1,000 writes)
+  and the mirrors, and it keeps popular books served when those limits run
+  out. KV failures are logged as JSON lines (`kv_read_failed`,
+  `kv_write_failed`) to Workers Logs.
+- **Polite to the mirrors.** Redirects are not followed (one could lead to
+  www.gutenberg.org), and a download stops as soon as it passes 16 MiB.
 - **Search is not here.** The browser searches `public/catalogue.json`, built
   by `pnpm catalogue` from Gutenberg's weekly machine-readable catalogue.
 

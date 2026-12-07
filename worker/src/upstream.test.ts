@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_BOOK_BYTES } from './service';
+import { BookTooLargeError, MAX_BOOK_BYTES } from './service';
 import { MIRRORS, USER_AGENT, mirrorSource } from './upstream';
 
 type Reply = Response | Error;
@@ -64,15 +64,10 @@ describe('mirrorSource', () => {
     await expect(source.fetchText(1342)).rejects.toThrow();
   });
 
-  it('skips a mirror whose content-length is over the max and tries the next', async () => {
+  it('throws BookTooLargeError for a content-length over the max and does not try the next mirror', async () => {
     const { source, calls } = setup([ok('huge', { 'content-length': String(MAX_BOOK_BYTES + 1) }), ok('second')]);
-    expect(decode(await source.fetchText(1342))).toBe('second');
-    expect(calls).toHaveLength(2);
-  });
-
-  it('rejects when the only mirror that answered is over the max', async () => {
-    const { source } = setup([ok('huge', { 'content-length': String(MAX_BOOK_BYTES + 1) }), status(404)]);
-    await expect(source.fetchText(1342)).rejects.toThrow();
+    await expect(source.fetchText(1342)).rejects.toBeInstanceOf(BookTooLargeError);
+    expect(calls).toHaveLength(1);
   });
 
   it('accepts a content-length of exactly the max', async () => {
@@ -93,6 +88,97 @@ describe('mirrorSource', () => {
       expect(new Headers(call.init?.headers).get('user-agent')).toBe(USER_AGENT);
       expect(call.init?.signal).toBeInstanceOf(AbortSignal);
     }
+  });
+});
+
+function stream(chunks: Uint8Array[], pulled: { count: number }, headers: Record<string, string> = {}) {
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (i >= chunks.length) return controller.close();
+      pulled.count += 1;
+      controller.enqueue(chunks[i++]);
+    },
+  });
+  return new Response(body, { status: 200, headers });
+}
+
+describe('mirrorSource body reading and redirects', () => {
+  it('rejects a chunked body over the max with BookTooLargeError without reading it all', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    const chunks = Array.from({ length: 40 }, () => chunk);
+    const pulled = { count: 0 };
+    const { source, calls } = setup([stream(chunks, pulled), ok('second')]);
+    await expect(source.fetchText(1342)).rejects.toBeInstanceOf(BookTooLargeError);
+    expect(pulled.count).toBeLessThan(40);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('returns a streamed body of exactly the max intact', async () => {
+    const part = MAX_BOOK_BYTES / 4;
+    const chunks = [1, 2, 3, 4].map((n) => new Uint8Array(part).fill(n));
+    const { source } = setup([stream(chunks, { count: 0 })]);
+    const bytes = new Uint8Array((await source.fetchText(1342)) as ArrayBuffer);
+    expect(bytes.byteLength).toBe(MAX_BOOK_BYTES);
+    expect(bytes[0]).toBe(1);
+    expect(bytes[part]).toBe(2);
+    expect(bytes[2 * part]).toBe(3);
+    expect(bytes[MAX_BOOK_BYTES - 1]).toBe(4);
+  });
+
+  it('rejects a streamed body one byte over the max', async () => {
+    const chunks = [new Uint8Array(MAX_BOOK_BYTES), new Uint8Array(1)];
+    const { source } = setup([stream(chunks, { count: 0 })]);
+    await expect(source.fetchText(1342)).rejects.toBeInstanceOf(BookTooLargeError);
+  });
+
+  it('reassembles a multi-chunk body byte-exactly', async () => {
+    const enc = new TextEncoder().encode('“café” ünï');
+    // split inside multi-byte characters
+    const chunks = [enc.slice(0, 2), enc.slice(2, 3), enc.slice(3, 9), enc.slice(9)];
+    const { source } = setup([stream(chunks, { count: 0 })]);
+    expect(new Uint8Array((await source.fetchText(1342)) as ArrayBuffer)).toEqual(enc);
+  });
+
+  it('returns an empty buffer for a 200 with no body', async () => {
+    const { source } = setup([new Response(null, { status: 200 })]);
+    const bytes = await source.fetchText(1342);
+    expect(bytes).not.toBeNull();
+    expect(bytes?.byteLength).toBe(0);
+  });
+
+  it("passes redirect: 'manual' on every request", async () => {
+    const { source, calls } = setup([status(404), ok('second')]);
+    await source.fetchText(1342);
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call.init?.redirect).toBe('manual');
+  });
+
+  it('tries the second mirror when the first answers 301', async () => {
+    const { source, calls } = setup([new Response(null, { status: 301, headers: { location: 'https://www.gutenberg.org/x' } }), ok('second')]);
+    expect(decode(await source.fetchText(1342))).toBe('second');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('rejects, not null, when both mirrors answer 301', async () => {
+    const redirect = () => new Response(null, { status: 301, headers: { location: 'https://www.gutenberg.org/x' } });
+    const { source } = setup([redirect(), redirect()]);
+    await expect(source.fetchText(1342)).rejects.toThrow();
+  });
+
+  it('cancels the body of a non-ok response', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { source } = setup([new Response(body, { status: 500 }), ok('second')]);
+    await source.fetchText(1342);
+    expect(cancelled).toBe(true);
   });
 });
 

@@ -31,6 +31,14 @@
   opacity: 1;
 }
 
+.shelf-search:focus-within {
+  border-color: var(--accent);
+}
+
+.shelf-search input:focus {
+  outline: none;
+}
+
 .shelf-heading {
   margin: 1.5rem 0 0.4rem;
   font: 600 0.7rem var(--ui-font);
@@ -135,6 +143,15 @@ button.shelf-book:hover .shelf-title {
 
 .shelf-note {
   color: var(--soft);
+}
+
+.shelf p.shelf-about {
+  margin: 0 0 0.6rem;
+}
+
+.shelf-problem {
+  font: 400 0.8rem/1.4 var(--ui-font);
+  color: var(--bad);
 }
 
 /* ---- a book's chapters ------------------------------------------------------ */

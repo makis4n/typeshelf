@@ -4,8 +4,12 @@ import { bookProgress, percentOf } from '../book/progress';
 import type { Book, Position } from '../book/types';
 import { sample } from '../sample/pride-and-prejudice';
 import { bookStore, userStore } from '../store/shared';
+import { CatalogueResults } from './CatalogueResults';
 import { Icon } from './icons';
 import './library.css';
+
+/** What a book's button says, by how far the reader is. */
+const ACTIONS = { reading: 'Continue', new: 'Start', finished: 'Open' } as const;
 
 /** One line of the library. */
 interface Entry {
@@ -38,7 +42,8 @@ const SAMPLE: Entry = {
 /**
  * The library: every book on this device with the reader's place in it.
  * The name and author open the book's chapters; the button goes straight
- * to typing from the saved place.
+ * to typing from the saved place. Text in the search box puts books from
+ * Project Gutenberg in place of the shelf.
  */
 export function Library(props: {
   /** Type this book from the saved place. */
@@ -49,6 +54,8 @@ export function Library(props: {
   onSample: () => void;
 }) {
   const [entries, setEntries] = createSignal<Entry[] | null>(null);
+  const [query, setQuery] = createSignal('');
+  const kept = (bookId: string) => entries()?.find((entry) => entry.id === bookId);
 
   const load = async () => {
     const books = await bookStore()
@@ -167,13 +174,37 @@ export function Library(props: {
     <main class="shelf">
       <label class="shelf-search">
         <Icon name="search" />
-        {/* Waiting for the book service: there is nothing to search yet. */}
-        <input type="search" placeholder="Search for e-books..." aria-label="Search for e-books" disabled />
+        <input
+          type="search"
+          placeholder="Search for e-books..."
+          aria-label="Search for e-books"
+          autocomplete="off"
+          spellcheck={false}
+          onInput={(event) => setQuery(event.currentTarget.value.trim())}
+        />
       </label>
       <Show when={entries() !== null}>
-        <Section title="Reading now" entries={inState('reading')} action="Continue" />
-        <Section title="Not started" entries={[...inState('new'), SAMPLE]} action="Start" />
-        <Section title="Finished" entries={inState('finished')} action="Open" />
+        <Show
+          when={query() === ''}
+          fallback={
+            <CatalogueResults
+              query={query()}
+              actionFor={(bookId) => {
+                const entry = kept(bookId);
+                return entry && ACTIONS[entry.state];
+              }}
+              onKept={(bookId) => {
+                const entry = kept(bookId);
+                if (entry) void type(entry);
+              }}
+              onType={props.onType}
+            />
+          }
+        >
+          <Section title="Reading now" entries={inState('reading')} action={ACTIONS.reading} />
+          <Section title="Not started" entries={[...inState('new'), SAMPLE]} action={ACTIONS.new} />
+          <Section title="Finished" entries={inState('finished')} action={ACTIONS.finished} />
+        </Show>
       </Show>
     </main>
   );

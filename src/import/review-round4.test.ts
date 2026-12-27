@@ -129,7 +129,7 @@ describe('parsing in the background', () => {
       onmessage: null,
       onerror: null,
       terminate: () => void worker.stopped++,
-      postMessage: (posted) => void answer?.(posted).then((data) => worker.onmessage?.({ data })),
+      postMessage: (posted) => void answer?.(posted as PickedFile).then((data) => worker.onmessage?.({ data })),
     };
     return worker;
   }

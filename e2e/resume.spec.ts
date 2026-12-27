@@ -386,3 +386,96 @@ test('typing the sample keeps no place', async ({ page }) => {
   expect(await storedPlace(page)).toBeUndefined();
   expect(await page.evaluate(() => localStorage.getItem('typeshelf:reading'))).toBeNull();
 });
+
+/** A preface and two chapters, as many Gutenberg books open. */
+const PREFACED = [
+  '# Preface',
+  'A few words from the translator.',
+  '# One',
+  'The boats came home before dark.',
+  '# Two',
+  'It left again at noon.',
+].join('\n\n');
+
+async function importPrefaced(page: Page): Promise<void> {
+  await openImport(page);
+  await pick(page, 'tale.md', strToU8(PREFACED), 'text/markdown');
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await expect(page.locator('.ts')).toHaveClass(/ts-focused/);
+}
+
+const undoSkip = (page: Page) => page.getByRole('button', { name: 'Undo skip' });
+
+test('skip leaves a preface for the first chapter, and a reload stays there', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(page.locator('.book p')).toHaveText('One');
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 0 });
+
+  // The keyboard is on the text at once, and typing ends the offer to undo.
+  await expect(undoSkip(page)).toBeVisible();
+  await page.keyboard.type('The ');
+  await expect(typed(page)).toHaveCount(3);
+  await expect(undoSkip(page)).toHaveCount(0);
+
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 'The '.length });
+  await reload(page, 'tale');
+  await expect(page.locator('.book p')).toHaveText('One');
+  await expect(typed(page)).toHaveCount(3);
+});
+
+test('undo skip goes back to the word the reader was on, after any number of skips', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.keyboard.type('A few ');
+  const before = { chapter: 0, paragraph: 0, char: 'A few '.length };
+  await waitForPlace(page, before);
+
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await page.getByRole('button', { name: 'Skip to Two' }).click();
+  await expect(page.locator('.book p')).toHaveText('Two');
+  // The last section has nothing after it to skip to.
+  await expect(page.getByRole('button', { name: /^Skip to/ })).toHaveCount(0);
+  await waitForPlace(page, { chapter: 2, paragraph: 0, char: 0 });
+
+  await undoSkip(page).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await expect(typed(page)).toHaveCount(letters('A few'));
+  await waitForPlace(page, before);
+  await expect(undoSkip(page)).toHaveCount(0);
+  await page.keyboard.type('words ');
+  await expect(typed(page)).toHaveCount(letters('A few words'));
+});
+
+test('skipping from a chapter being typed again puts the saved place back on undo', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(page.locator('.book p')).toHaveText('One');
+  await page.keyboard.type('The boats ');
+  const saved = { chapter: 1, paragraph: 0, char: 'The boats '.length };
+  await waitForPlace(page, saved);
+
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'tale: chapters' }).click();
+  await page.getByRole('button', { name: 'Type Preface again' }).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+
+  // The first skip lands on the saved place without moving it; the second moves it.
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(typed(page)).toHaveCount(letters('The boats'));
+  await page.getByRole('button', { name: 'Skip to Two' }).click();
+  await waitForPlace(page, { chapter: 2, paragraph: 0, char: 0 });
+
+  await undoSkip(page).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await waitForPlace(page, saved);
+});
+
+test('the sample has nothing to skip', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.ts-para').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Skip to/ })).toHaveCount(0);
+});

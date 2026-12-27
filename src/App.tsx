@@ -162,6 +162,15 @@ export function App() {
   /** True from a restart that left a saved place behind until the next key press: reloading still undoes it. */
   const [restartNote, setRestartNote] = createSignal(false);
 
+  /** Where the reader was before skipping, until the next key press: "Undo skip" goes back there. */
+  const [skippedFrom, setSkippedFrom] = createSignal<{
+    /** What to show again. */
+    place: Position;
+    revisit: boolean;
+    /** The saved place to put back. */
+    saved: Position;
+  } | null>(null);
+
   /** Saves the place in the open book. Undefined for the sample. */
   let keeper: PlaceKeeper | undefined;
   /** The chapter on the page as printed, which saved places are measured against (see `book/place.ts`). */
@@ -194,7 +203,10 @@ export function App() {
       {
         onChange: (change) => {
           if (change.kind === 'finished') publish();
-          if (change.kind !== 'none') setRestartNote(false);
+          if (change.kind !== 'none') {
+            setRestartNote(false);
+            setSkippedFrom(null);
+          }
           notePlace(change);
         },
       },
@@ -230,6 +242,7 @@ export function App() {
       startWord: from.place ? wordAt(printed, from.place) : (from.word ?? 0),
     });
     setRestartNote(false);
+    setSkippedFrom(null);
     mount();
     publish();
     surface?.focus();
@@ -465,6 +478,45 @@ export function App() {
     if (book && next) void openBook(book, { first: next.first });
   };
 
+  /** The section after this one, as the Skip button names it. */
+  const nextTitle = () => {
+    const { book, index, shown } = reading();
+    const title = shown?.[index + 1]?.title.trim() ?? '';
+    return title === '' || title === book?.title ? `Chapter ${index + 2}` : title;
+  };
+
+  /**
+   * Leave the rest of this section (a preface, say) and start the next one.
+   * The reader's place moves with them, so where they were is kept for "Undo skip".
+   */
+  const skip = async () => {
+    const { book, index, shown, revisit } = reading();
+    const next = shown?.[index + 1];
+    const mine = keeper;
+    if (!book || !shown || !next || !mine || !printed || !engine) return;
+    // Several skips in a row are undone together, back to the last word typed.
+    let from = skippedFrom();
+    if (!from) {
+      const onPage = toBook(shown, positionAtWordStart(printed, index, engine.wordIndex));
+      await mine.settled();
+      const saved = (await mine.read()) ?? onPage;
+      // After a restart the saved place is further on than the page. It is the one to come back to.
+      from = { place: revisit ? onPage : saved, revisit: revisit === true, saved };
+      if (keeper !== mine || reading().index !== index) return;
+    }
+    await openBook(book, { first: next.first });
+    if (reading().book?.id === book.id && reading().index === index + 1) setSkippedFrom(from);
+  };
+
+  const undoSkip = () => {
+    const book = reading().book;
+    const from = skippedFrom();
+    if (!book || !from || !keeper) return;
+    opening += 1; // a book still on its way in must not land on top
+    keeper.save(from.saved);
+    showChapter(book, from.place, from.revisit);
+  };
+
   /** The chapters named in the "continue from there?" question, numbered as this device shows them. */
   const aheadChapters = () => {
     const question = ahead();
@@ -621,6 +673,21 @@ export function App() {
         </button>
         <nav class="controls" aria-label="Page actions">
           <Show when={typing()}>
+            <Show when={skippedFrom()}>
+              <button type="button" onClick={undoSkip}>
+                Undo skip
+              </button>
+            </Show>
+            <Show when={hasNextChapter() && !stats().finished}>
+              <button
+                type="button"
+                aria-label={`Skip to ${nextTitle()}`}
+                title={`Skip to ${nextTitle()}`}
+                onClick={() => void skip()}
+              >
+                Skip
+              </button>
+            </Show>
             <button type="button" onClick={restart}>
               Restart
             </button>

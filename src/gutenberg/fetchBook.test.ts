@@ -196,6 +196,32 @@ describe('fetchBook', () => {
     expect(book.id).toBe('gutenberg:42');
   });
 
+  it('names text without a heading after the catalogue title, and leaves real chapter names alone', async () => {
+    const plain = RAW.replace('CHAPTER I\n', '').replace('CHAPTER II\n', '');
+    vi.stubGlobal('fetch', answer(200, plain));
+    const { book } = await fetchBook(store, ENTRY, { parse });
+    expect(book.chapters.map((chapter) => chapter.title)).toEqual(['Catalogue Title']);
+
+    vi.stubGlobal('fetch', answer());
+    const { book: headed } = await fetchBook(store, { ...ENTRY, id: 43 }, { parse });
+    expect(headed.chapters).toHaveLength(2);
+    for (const chapter of headed.chapters) expect(chapter.title).toMatch(/^Chapter/i);
+  });
+
+  it('keeps a book called off while it is being saved, and says so', async () => {
+    vi.stubGlobal('fetch', answer());
+    const controller = new AbortController();
+    const saving: BookStore = {
+      ...store,
+      save: (book) => {
+        controller.abort();
+        return store.save(book);
+      },
+    };
+    expect(await fetchBook(saving, ENTRY, { parse, signal: controller.signal })).toMatchObject({ stored: true });
+    expect(await store.list()).toHaveLength(1);
+  });
+
   it('parses the downloaded bytes with the ebook number', async () => {
     vi.stubGlobal('fetch', answer());
     let job: GutenbergText | undefined;
@@ -213,7 +239,15 @@ describe('fetchErrorMessage', () => {
     expect(fetchErrorMessage(new BookFetchError(code, 'x'))).toMatch(message);
   });
 
-  it('calls any other error an unreadable text', () => {
+  it('calls a text the cleaner refuses unreadable', () => {
     expect(fetchErrorMessage(new ImportError('empty'))).toMatch(/could not be read/);
+    expect(fetchErrorMessage(new ImportError('unreadable'))).toMatch(/could not be read/);
+  });
+
+  it('does not blame the book when the background worker fails or runs out of time', () => {
+    for (const error of [new Error('the import worker failed'), new ImportError('too-large')]) {
+      expect(fetchErrorMessage(error)).toMatch(/Try again/);
+      expect(fetchErrorMessage(error)).not.toMatch(/another edition/);
+    }
   });
 });

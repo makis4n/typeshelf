@@ -197,6 +197,7 @@ export function Library(props: {
                 const entry = kept(bookId);
                 if (entry) void type(entry);
               }}
+              onStored={() => void load()}
               onType={props.onType}
             />
           }

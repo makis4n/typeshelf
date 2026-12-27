@@ -32,22 +32,31 @@ const startWorker = (): ParseWorker =>
 
 /**
  * Like `runJob`, but off the page's thread. Rejects with `too-large` when
- * parsing takes longer than `timeoutMs`, and the worker is stopped.
+ * parsing takes longer than `timeoutMs`, and with the signal's reason once
+ * `signal` is aborted. Either way the worker is stopped.
  */
 export function parseInBackground(
   job: ParseJob,
-  { timeoutMs = PARSE_TIMEOUT_MS, start = startWorker }: { timeoutMs?: number; start?: () => ParseWorker } = {},
+  {
+    timeoutMs = PARSE_TIMEOUT_MS,
+    start = startWorker,
+    signal,
+  }: { timeoutMs?: number; start?: () => ParseWorker; signal?: AbortSignal } = {},
 ): Promise<Book> {
   // No workers here (a very old browser): parse in place, as before.
   if (start === startWorker && typeof Worker === 'undefined') return runJob(job);
 
   return new Promise<Book>((resolve, reject) => {
+    signal?.throwIfAborted();
     const worker = start();
     const finish = (settle: () => void) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       worker.terminate();
       settle();
     };
+    const onAbort = () => finish(() => reject(signal?.reason));
+    signal?.addEventListener('abort', onAbort);
     const timer = setTimeout(
       () => finish(() => reject(new ImportError('too-large', `parsing took over ${timeoutMs} ms`))),
       timeoutMs,

@@ -169,6 +169,21 @@ describe('parsing in the background', () => {
     }
   });
 
+  it('stops the worker at once when called off', async () => {
+    const worker = fakeWorker(); // never answers
+    const controller = new AbortController();
+    const failure = parseInBackground(file, { start: () => worker, signal: controller.signal });
+    controller.abort();
+    await expect(failure).rejects.toBe(controller.signal.reason);
+    expect(worker.stopped).toBe(1);
+  });
+
+  it('starts no worker when already called off', async () => {
+    const start = vi.fn(() => fakeWorker(real));
+    await expect(parseInBackground(file, { start, signal: AbortSignal.abort() })).rejects.toBeDefined();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('reports a worker that breaks as a plain failure', async () => {
     const worker = fakeWorker();
     const failure = parseInBackground(file, { start: () => worker });

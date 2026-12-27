@@ -314,3 +314,45 @@ test('changing the search calls off a book still being fetched', async ({ page, 
   await expect(page.getByRole('button', { name: 'Start The Quiet Harbour', exact: true })).toBeVisible();
   await expect(results(page).getByRole('alert')).toHaveCount(0);
 });
+
+test('a book called off while it is being cleaned can be started again at once', async ({ page, context }) => {
+  await serve(context);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // Holding the worker's script keeps the book in its cleaning step.
+  await context.route(/\/src\/import\/worker\.ts/, async (route) => {
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await search(page, 'harbour');
+  const cleaning = page.waitForRequest(/\/src\/import\/worker\.ts/);
+  const start = page.getByRole('button', { name: 'Start The Quiet Harbour', exact: true });
+  await start.click();
+  await cleaning;
+
+  await searchBox(page).fill('quiet harbour');
+  await expect(start).toBeVisible();
+  await start.click();
+  release();
+  await expect(page.locator('.book h1')).toHaveText('The Quiet Harbour');
+});
+
+test('a book called off while it is being saved is on the shelf', async ({ page, context }) => {
+  await serve(context);
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: [unknown, IDBValidKey?]) {
+      const request = put.apply(this, args);
+      const box = document.querySelector<HTMLInputElement>('.shelf-search input');
+      if (this.name === 'books' && box) {
+        box.value = '';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return request;
+    };
+  });
+  await search(page, 'harbour');
+  await page.getByRole('button', { name: 'Start The Quiet Harbour', exact: true }).click();
+  await expect(results(page)).toHaveCount(0);
+  await expect(shelfRow(page, 101).locator('.shelf-title')).toHaveText('The Quiet Harbour');
+});

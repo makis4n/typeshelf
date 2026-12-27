@@ -5,6 +5,7 @@
 
 import type { Book } from '../book/types';
 import { parseInBackground } from '../import/background';
+import { ImportError } from '../import/errors';
 import type { GutenbergText } from '../import/job';
 import type { BookStore } from '../store/books';
 import type { CatalogueEntry } from './catalogue';
@@ -47,9 +48,14 @@ const MESSAGES: Record<FetchErrorCode, string> = {
   unreachable: 'This book could not be fetched. Check your connection and try again.',
 };
 
+/** For a failure that says nothing about the book: the background worker did not load, broke or took too long. */
+const NOT_THE_BOOK = 'This book could not be prepared. Try again, or reload the page if that does not help.';
+
 /** The sentence shown to the reader for anything thrown while getting a book. */
 export function fetchErrorMessage(error: unknown): string {
-  return MESSAGES[error instanceof BookFetchError ? error.code : 'unusable'];
+  if (error instanceof BookFetchError) return MESSAGES[error.code];
+  const unusable = error instanceof ImportError && error.code !== 'too-large';
+  return unusable ? MESSAGES.unusable : NOT_THE_BOOK;
 }
 
 /** Downloads a book's raw text. Rejects with `BookFetchError`, or with the signal's reason once it is aborted. */
@@ -85,7 +91,8 @@ export interface Fetched {
  * Gets a book the reader picked in the search. One already on the device is
  * returned as it is, so its saved place keeps pointing at the same text.
  *
- * Once `signal` is aborted nothing more is stored, and the call rejects.
+ * Aborting `signal` stops the work and rejects, unless the book is already
+ * being saved: then it is kept, and the call resolves.
  */
 export async function fetchBook(
   store: BookStore,
@@ -94,16 +101,23 @@ export async function fetchBook(
     signal = new AbortController().signal,
     parse = parseInBackground,
     timeoutMs = FETCH_TIMEOUT_MS,
-  }: { signal?: AbortSignal; parse?: (text: GutenbergText) => Promise<Book>; timeoutMs?: number } = {},
+  }: { signal?: AbortSignal; parse?: (text: GutenbergText, options: { signal: AbortSignal }) => Promise<Book>; timeoutMs?: number } = {},
 ): Promise<Fetched> {
   const kept = await store.get(gutenbergId(entry.id)).catch(() => undefined);
   if (kept) return { book: kept, stored: true };
 
   const bytes = await download(entry.id, signal, timeoutMs);
-  const cleaned = await parse({ gutenberg: entry.id, bytes });
+  const cleaned = await parse({ gutenberg: entry.id, bytes }, { signal });
   signal.throwIfAborted();
   // The catalogue's names are what the reader picked, and it lists several authors properly.
-  const book = { ...cleaned, title: entry.title || cleaned.title, author: entry.author || cleaned.author };
+  const title = entry.title || cleaned.title;
+  const book: Book = {
+    ...cleaned,
+    title,
+    author: entry.author || cleaned.author,
+    // Text without a heading is named after the book, so it follows the book's name.
+    chapters: cleaned.chapters.map((chapter) => (chapter.title === cleaned.title ? { ...chapter, title } : chapter)),
+  };
   try {
     await store.save(book);
     return { book, stored: true };

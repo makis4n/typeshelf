@@ -40,6 +40,8 @@ export function CatalogueResults(props: {
   actionFor: (bookId: string) => string | undefined;
   /** Carry on with a book already on this device. */
   onKept: (bookId: string) => void;
+  /** A book was put on this device without being opened. */
+  onStored: () => void;
   /** Type a book that has just been fetched. */
   onType: (book: Book) => void;
 }) {
@@ -72,6 +74,7 @@ export function CatalogueResults(props: {
       (query) => {
         // A book must not open over a search that has moved on.
         current?.abort();
+        setFetching(null);
         const timer = setTimeout(() => void search(query), PAUSE_MS);
         onCleanup(() => clearTimeout(timer));
       },
@@ -94,7 +97,11 @@ export function CatalogueResults(props: {
     setProblem(null);
     try {
       const { book, stored } = await fetchBook(bookStore(), entry, { signal: mine.signal });
-      if (mine.signal.aborted) return;
+      if (mine.signal.aborted) {
+        // Called off too late: it is on the device now, so the shelf should list it.
+        if (stored) props.onStored();
+        return;
+      }
       if (stored) return props.onType(book);
       // Said before the book opens, as the library is gone after that.
       unsaved = book;

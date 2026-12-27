@@ -124,6 +124,17 @@ describe('parseBook', () => {
 describe('importFile', () => {
   const freshStore = () => openBookStore(new IDBFactory());
 
+  it("keeps the reader's own file apart from the same text fetched from Gutenberg", async () => {
+    const store = freshStore();
+    const file = { name: 'story.txt', bytes: utf8('Once upon a time.') };
+    const own = await parseBook(file);
+    await store.save({ ...own, id: 'gutenberg:42', source: 'gutenberg' });
+    const first = await importFile(store, file);
+    expect(first).toMatchObject({ alreadyHad: false, book: { id: own.id } });
+    // With both on the device, the file still opens as itself.
+    expect(await importFile(store, file)).toMatchObject({ alreadyHad: true, book: { id: own.id }, summary: { id: own.id } });
+  });
+
   it('stores a new file and says it was not there before', async () => {
     const store = freshStore();
     const result = await importFile(store, { name: 'story.txt', bytes: utf8('Once upon a time.') });

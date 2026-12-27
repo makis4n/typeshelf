@@ -47,7 +47,8 @@ function makeEpub(options: { encrypted?: boolean } = {}): Uint8Array {
       </encryption>`,
     );
   }
-  return zipSync(files);
+  // A fixed time, or two calls a moment apart give different bytes and so different books.
+  return zipSync(files, { mtime: new Date(2026, 0, 1) });
 }
 
 const importDialog = (page: Page) => page.locator('dialog.import');

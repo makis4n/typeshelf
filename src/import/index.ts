@@ -9,7 +9,7 @@ import type { Book } from '../book/types';
 import { summaryOf, type BookStore, type BookSummary } from '../store/books';
 import { MAX_UNZIPPED_BYTES, parseEpub } from './epub';
 import { ImportError } from './errors';
-import { fingerprintOf } from './fingerprint';
+import { fingerprintOf, importId } from './fingerprint';
 import { parseMarkdown } from './markdown';
 import { parseText } from './text';
 
@@ -98,8 +98,11 @@ export async function importFile(
   if (file.bytes.length === 0) throw new ImportError('empty');
   if (file.bytes.length > MAX_FILE_BYTES) throw new ImportError('too-large', 'file');
   try {
-    const known = await store.findByFingerprint(await fingerprintOf(file.bytes));
-    const kept = known && (await store.get(known.id));
+    // By id, not by fingerprint alone: a book fetched from Gutenberg can be the very same text,
+    // but the reader's place in their own file is kept under the file's id.
+    const id = importId(await fingerprintOf(file.bytes));
+    const kept = await store.get(id);
+    const known = kept && (await store.list()).find((summary) => summary.id === id);
     if (known && kept) return { book: kept, summary: known, alreadyHad: true, stored: true };
   } catch {
     // Storage cannot be read. The file itself may be fine, so carry on and parse it.

@@ -129,7 +129,7 @@ describe('parsing in the background', () => {
       onmessage: null,
       onerror: null,
       terminate: () => void worker.stopped++,
-      postMessage: (posted) => void answer?.(posted).then((data) => worker.onmessage?.({ data })),
+      postMessage: (posted) => void answer?.(posted as PickedFile).then((data) => worker.onmessage?.({ data })),
     };
     return worker;
   }
@@ -167,6 +167,21 @@ describe('parsing in the background', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stops the worker at once when called off', async () => {
+    const worker = fakeWorker(); // never answers
+    const controller = new AbortController();
+    const failure = parseInBackground(file, { start: () => worker, signal: controller.signal });
+    controller.abort();
+    await expect(failure).rejects.toBe(controller.signal.reason);
+    expect(worker.stopped).toBe(1);
+  });
+
+  it('starts no worker when already called off', async () => {
+    const start = vi.fn(() => fakeWorker(real));
+    await expect(parseInBackground(file, { start, signal: AbortSignal.abort() })).rejects.toBeDefined();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('reports a worker that breaks as a plain failure', async () => {

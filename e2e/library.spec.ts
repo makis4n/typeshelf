@@ -157,12 +157,12 @@ test('a book moves to reading now once words are typed, with its chapter and a p
   await expect(section(page, 'Not started').locator('li.shelf-row')).toHaveCount(1);
 });
 
-test('the search box is disabled and says what it will search', async ({ page }) => {
+test('the search box is enabled and says what it searches', async ({ page }) => {
   await page.goto('/');
   await openLibrary(page);
   const search = page.getByPlaceholder('Search for e-books...');
   await expect(search).toBeVisible();
-  await expect(search).toBeDisabled();
+  await expect(search).toBeEnabled();
 });
 
 test('continue in the library returns to typing at the saved word', async ({ page }) => {

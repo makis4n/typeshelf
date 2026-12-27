@@ -7,8 +7,7 @@
   "kv_namespaces": [
     {
       "binding": "BOOKS",
-      // PLACEHOLDER: replace with the id from `wrangler kv namespace create BOOKS`.
-      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+      "id": "87562903f21b4f9fa4215d9659b69260"
     }
   ],
   "vars": {

@@ -32,5 +32,6 @@ Routes: `GET /books/:id` (the raw UTF-8 text) and `GET /health`.
 Live at https://typeshelf-books.makis4n.workers.dev. To run locally:
 `cd worker && pnpm dlx wrangler dev`. To deploy, set `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` first, then run `pnpm dlx wrangler deploy` in `worker/`.
-A new site address must be added to `ALLOWED_ORIGINS` in `wrangler.jsonc`, or
-browsers there cannot read the books.
+`ALLOWED_ORIGINS` in `wrangler.jsonc` lists the site
+(https://typeshelf.makis4n.workers.dev) and the local dev server. Any other
+address must be added there, or browsers cannot read the books from it.

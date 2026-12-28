@@ -11,6 +11,6 @@
     }
   ],
   "vars": {
-    "ALLOWED_ORIGINS": "http://localhost:5173"
+    "ALLOWED_ORIGINS": "https://typeshelf.makis4n.workers.dev,http://localhost:5173"
   }
 }

@@ -8,6 +8,7 @@ import { ImportError } from './errors';
 import { draftFromMarkdown } from './markdown';
 import { chaptersFromText } from './text';
 import { openZip } from './zip';
+import { allowedMs } from './testing/limits';
 
 const BUDGET = 64 * 1024 * 1024;
 
@@ -24,7 +25,7 @@ function codeOf(work: () => unknown): string {
 function quickly<T>(work: () => T, limitMs = 1000): T {
   const start = performance.now();
   const result = work();
-  expect(performance.now() - start).toBeLessThan(limitMs);
+  expect(performance.now() - start).toBeLessThan(allowedMs(limitMs));
   return result;
 }
 
@@ -331,7 +332,7 @@ describe('zip: compressed data that is costly to unpack and yields nothing', () 
     const zip = hostile(2400); // 78 KB: over 10 seconds of work without a limit
     const start = performance.now();
     expect(codeOf(() => openZip(zip, BUDGET, { maxMs: 200 }).extract(() => true))).toBe('too-large');
-    expect(performance.now() - start).toBeLessThan(1500);
+    expect(performance.now() - start).toBeLessThan(allowedMs(1500));
   });
 
   it('counts time over all the entries of a zip, by the clock it is given', () => {

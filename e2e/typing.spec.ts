@@ -523,6 +523,8 @@ for (const width of [1440, 1024]) {
   test(`every setting description fits on one line at ${width}px wide`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
+    // As wide as the system font on Linux, the widest of the usual ones. The Mac's own would hide a line too long there.
+    await page.addStyleTag({ content: ':root { --ui-font: Verdana, "DejaVu Sans", sans-serif !important; }' });
     await openSettings(page);
 
     // Check each description for every choice of "Stop on error", whose text changes.

@@ -30,7 +30,8 @@ Routes: `GET /books/:id` (the raw UTF-8 text) and `GET /health`.
 `src/service.ts` has no Cloudflare imports and is tested by the root `pnpm test`.
 
 Live at https://typeshelf-books.makis4n.workers.dev. To run locally:
-`cd worker && pnpm dlx wrangler dev`. To deploy, set `CLOUDFLARE_API_TOKEN` and
+`cd worker && pnpm dlx wrangler dev`. A push to `main` deploys it
+(`.github/workflows/deploy.yml`). To deploy by hand, set `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` first, then run `pnpm dlx wrangler deploy` in `worker/`.
 `ALLOWED_ORIGINS` in `wrangler.jsonc` lists the site
 (https://typeshelf.makis4n.workers.dev) and the local dev server. Any other

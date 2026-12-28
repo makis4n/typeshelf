@@ -164,7 +164,8 @@ button.icon {
 /* ---- settings modal --------------------------------------------------------- */
 
 .settings {
-  width: min(54rem, calc(100vw - 2rem));
+  /* Wide enough for every description to stay on one line in Linux's wider system font too. */
+  width: min(56rem, calc(100vw - 2rem));
   padding: 0;
   border: 1px solid var(--rule);
   border-radius: 14px;

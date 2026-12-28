@@ -9,6 +9,7 @@ import { ImportError } from './errors';
 import { draftFromMarkdown, stripInline } from './markdown';
 import { buildEpub, containerXml, OPF_PATH, xhtmlPage } from './testing/epub';
 import { chaptersFromText, parseText, stripGutenbergNotice } from './text';
+import { allowedMs } from './testing/limits';
 
 const FILE = { fileName: 'book.txt', fingerprint: 'd'.repeat(64) };
 const bytesOf = (text: string) => new TextEncoder().encode(text);
@@ -26,7 +27,7 @@ function codeOf(work: () => unknown): string {
 function quickly<T>(work: () => T, limitMs = 1500): T {
   const start = performance.now();
   const result = work();
-  expect(performance.now() - start).toBeLessThan(limitMs);
+  expect(performance.now() - start).toBeLessThan(allowedMs(limitMs));
   return result;
 }
 

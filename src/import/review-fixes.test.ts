@@ -18,6 +18,7 @@ import { parseMarkup } from './markup';
 import { buildEpub, containerXml, OPF_PATH, xhtmlPage, zipEpub } from './testing/epub';
 import { chaptersFromText, parseText } from './text';
 import { extractBlocks } from './xhtml';
+import { allowedMs } from './testing/limits';
 
 const FILE = { fileName: 'book.txt', fingerprint: 'c'.repeat(64) };
 const bytesOf = (text: string) => new TextEncoder().encode(text);
@@ -36,7 +37,7 @@ async function codeOf(work: () => unknown): Promise<string> {
 function quickly<T>(work: () => T): T {
   const start = performance.now();
   const result = work();
-  expect(performance.now() - start).toBeLessThan(1500);
+  expect(performance.now() - start).toBeLessThan(allowedMs(1500));
   return result;
 }
 

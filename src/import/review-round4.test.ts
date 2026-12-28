@@ -13,6 +13,7 @@ import { ImportError } from './errors';
 import { importFile, parseBook, type PickedFile } from './index';
 import { tidy } from './shape';
 import { containerXml, OPF_PATH, xhtmlPage, zipEpub } from './testing/epub';
+import { allowedMs } from './testing/limits';
 
 const ACUTE = '́';
 const GRAVE_BELOW = '̖';
@@ -28,7 +29,7 @@ async function timed<T>(work: () => Promise<T>, limitMs = 1500): Promise<T | Imp
     if (!(error instanceof ImportError)) throw error;
     result = error;
   }
-  expect(performance.now() - start).toBeLessThan(limitMs);
+  expect(performance.now() - start).toBeLessThan(allowedMs(limitMs));
   return result;
 }
 
@@ -41,7 +42,7 @@ describe('piles of combining marks', () => {
     // The typing engine normalises every paragraph it is given; that is quick now too.
     const start = performance.now();
     expect(buildPassage([paragraph!]).words).toHaveLength(4);
-    expect(performance.now() - start).toBeLessThan(200);
+    expect(performance.now() - start).toBeLessThan(allowedMs(200));
   });
 
   it('leaves ordinary accents and stacked marks as they are', () => {

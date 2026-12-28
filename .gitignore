@@ -7,3 +7,4 @@ playwright-report
 .vitest
 .env
 public/catalogue.json
+.wrangler

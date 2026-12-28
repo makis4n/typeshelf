@@ -6,7 +6,8 @@
  *    the reader is asked "continue from there?" when the book is opened.
  * 2. Otherwise the most recent save wins.
  * 3. A question is only open for as long as the account's place is still
- *    further on. If the other device has moved back since, it is withdrawn.
+ *    further on. Once it is not, the question is withdrawn. The account keeps
+ *    one place per book, so this goes by that place, whichever device saved it.
  */
 
 import type { Position } from '../book/types';
@@ -48,8 +49,11 @@ export function resolveProgress(local: ProgressRecord | undefined, remote: Progr
   const stay = open ? 'withdraw' : 'keep-local';
   if (order === 0) return stay;
   if (order > 0) {
-    // The same question is not raised twice.
-    if (open && saveTag(open) === saveTag(remote)) return 'keep-local';
+    // The same question is not raised twice. The place counts too: a device whose clock
+    // jumped ahead gives several saves the same time.
+    if (open && saveTag(open) === saveTag(remote) && comparePositions(open.position, remote.position) === 0) {
+      return 'keep-local';
+    }
     // Asked already, and the answer was no.
     return local.declined === saveTag(remote) ? stay : 'ask';
   }

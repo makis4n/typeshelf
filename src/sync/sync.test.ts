@@ -1008,6 +1008,16 @@ describe('a "continue from there?" question the other device has moved back from
     expect(await store.pendingCount()).toBe(0);
   });
 
+  it('follows the other device when its next save carries the same time', async () => {
+    const { remote, sync } = await askedDevice();
+    putRemote(remote, at(2, 0, 0), 300);
+    await sync.refresh();
+    expect((await sync.aheadFor(BOOK.id))!.there.position).toEqual(at(2, 0, 0));
+    await sync.answerAhead(BOOK.id, true);
+    await sync.flushNow();
+    expect(remote.progress.get(BOOK.id)!.position).toEqual(at(2, 0, 0));
+  });
+
   it('asks about where the other device is now when that is still further on', async () => {
     const { remote, sync } = await askedDevice();
     putRemote(remote, at(2, 0, 0), 400);

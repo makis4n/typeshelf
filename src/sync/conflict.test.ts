@@ -149,6 +149,11 @@ describe('resolveProgress with a question open', () => {
     expect(resolveProgress(asked(), theirs(at(2, 0, 0), 600), ME)).toBe('ask');
   });
 
+  it('asks about the new place even when both saves carry the same time', () => {
+    // A device whose clock jumped ahead stamps several saves alike until real time catches up.
+    expect(resolveProgress(asked(), theirs(at(2, 0, 0), 500), ME)).toBe('ask');
+  });
+
   it('ignores an answer that is older than the question', () => {
     for (const position of [at(1, 1, 10), at(1, 0, 0), at(2, 0, 0)]) {
       expect(resolveProgress(asked(), theirs(position, 450), ME)).toBe('keep-local');

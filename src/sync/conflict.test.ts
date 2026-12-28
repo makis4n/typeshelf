@@ -118,3 +118,49 @@ describe('resolveProgress', () => {
     expect(resolveProgress(local, remote, ME)).toBe('keep-local');
   });
 });
+
+describe('resolveProgress with a question open', () => {
+  /** This device at 1:1:10, asked at t=500 about another device's place at 3:0:0. */
+  const asked = (more: Partial<ProgressRecord> = {}) =>
+    record({ position: at(1, 1, 10), updatedAt: 400, ahead: { position: at(3, 0, 0), updatedAt: 500, deviceId: OTHER }, ...more });
+  const theirs = (position: Position, updatedAt: number) => record({ position, updatedAt, deviceId: OTHER });
+
+  it('leaves the question alone while the account still holds that save', () => {
+    expect(resolveProgress(asked(), theirs(at(3, 0, 0), 500), ME)).toBe('keep-local');
+  });
+
+  it('withdraws it when the other device has moved back to this very place', () => {
+    expect(resolveProgress(asked(), theirs(at(1, 1, 10), 600), ME)).toBe('withdraw');
+  });
+
+  it('withdraws it when the other device has moved back behind a newer place here', () => {
+    expect(resolveProgress(asked({ updatedAt: 700 }), theirs(at(1, 0, 0), 600), ME)).toBe('withdraw');
+  });
+
+  it('withdraws it when this device has gone past the place it asks about', () => {
+    expect(resolveProgress(asked({ position: at(3, 0, 5), updatedAt: 700 }), theirs(at(3, 0, 0), 500), ME)).toBe('withdraw');
+  });
+
+  it('takes a newer place further back, as it does without a question', () => {
+    expect(resolveProgress(asked(), theirs(at(1, 0, 0), 600), ME)).toBe('take-remote');
+  });
+
+  it('asks about the new place when the other device moved back but is still further on', () => {
+    expect(resolveProgress(asked(), theirs(at(2, 0, 0), 600), ME)).toBe('ask');
+  });
+
+  it('asks about the new place even when both saves carry the same time', () => {
+    // A device whose clock jumped ahead stamps several saves alike until real time catches up.
+    expect(resolveProgress(asked(), theirs(at(2, 0, 0), 500), ME)).toBe('ask');
+  });
+
+  it('ignores an answer that is older than the question', () => {
+    for (const position of [at(1, 1, 10), at(1, 0, 0), at(2, 0, 0)]) {
+      expect(resolveProgress(asked(), theirs(position, 450), ME)).toBe('keep-local');
+    }
+  });
+
+  it("keeps the question when the account only echoes this device's own save", () => {
+    expect(resolveProgress(asked(), record({ position: at(1, 1, 10), updatedAt: 600 }), ME)).toBe('keep-local');
+  });
+});

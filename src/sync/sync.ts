@@ -17,6 +17,7 @@
  *   shelf, and sent when their own account is back (`sendParked`).
  * - If another device is further on in a book, the place is not moved. It
  *   is kept as a question for the reader: `aheadFor` and `answerAhead`.
+ *   The question is withdrawn if that device has since moved back.
  */
 
 import type { Position } from '../book/types';
@@ -432,12 +433,7 @@ export class Sync {
     for (const remote of rows) {
       const verdict = await this.store.reconcileProgress(
         remote,
-        (local) => {
-          const decided = resolveProgress(local, remote, deviceId);
-          // The same question is not raised twice.
-          if (decided === 'ask' && sameAhead(local?.ahead, remote)) return 'keep-local';
-          return decided;
-        },
+        (local) => resolveProgress(local, remote, deviceId),
         this.userId,
       );
       if (verdict === 'ask') for (const listener of this.aheadListeners) listener(remote.bookId);
@@ -556,9 +552,4 @@ export class Sync {
       }
     }
   }
-}
-
-/** Whether the reader already has this very save waiting as a question. */
-function sameAhead(ahead: AheadPlace | undefined, remote: { deviceId: string; updatedAt: number }): boolean {
-  return ahead !== undefined && ahead.deviceId === remote.deviceId && ahead.updatedAt === remote.updatedAt;
 }

@@ -973,3 +973,56 @@ describe('start', () => {
     ]);
   });
 });
+
+describe('a "continue from there?" question the other device has moved back from', () => {
+  /** A device at 1:0:0 with a question open about 3:0:0, saved elsewhere at t=300. */
+  async function askedDevice() {
+    const remote = new FakeRemote();
+    putRemote(remote, at(3, 0, 0), 300);
+    const device = await openDevice(remote);
+    await device.store.saveProgress(BOOK, at(1, 0, 0), 200);
+    await device.sync.start();
+    expect(await device.sync.aheadFor(BOOK.id)).toBeDefined();
+    return { remote, ...device };
+  }
+
+  it('is withdrawn when the places are equal, and what is typed next reaches the account', async () => {
+    const { remote, store, sync } = await askedDevice();
+    putRemote(remote, at(1, 0, 0), 400);
+    await sync.refresh();
+    expect(await sync.aheadFor(BOOK.id)).toBeUndefined();
+
+    await store.saveProgress(BOOK, at(1, 0, 6), 500);
+    await sync.flushNow();
+    expect(remote.progress.get(BOOK.id)!.position).toEqual(at(1, 0, 6));
+    expect(sync.current()).toBe('synced');
+  });
+
+  it('is withdrawn when the account is behind, and the place held back goes up in the same round', async () => {
+    const { remote, store, sync } = await askedDevice();
+    await store.saveProgress(BOOK, at(1, 0, 6), 500);
+    putRemote(remote, at(1, 0, 0), 400);
+    await sync.refresh();
+    expect(await sync.aheadFor(BOOK.id)).toBeUndefined();
+    expect(remote.progress.get(BOOK.id)!.position).toEqual(at(1, 0, 6));
+    expect(await store.pendingCount()).toBe(0);
+  });
+
+  it('follows the other device when its next save carries the same time', async () => {
+    const { remote, sync } = await askedDevice();
+    putRemote(remote, at(2, 0, 0), 300);
+    await sync.refresh();
+    expect((await sync.aheadFor(BOOK.id))!.there.position).toEqual(at(2, 0, 0));
+    await sync.answerAhead(BOOK.id, true);
+    await sync.flushNow();
+    expect(remote.progress.get(BOOK.id)!.position).toEqual(at(2, 0, 0));
+  });
+
+  it('asks about where the other device is now when that is still further on', async () => {
+    const { remote, sync } = await askedDevice();
+    putRemote(remote, at(2, 0, 0), 400);
+    await sync.refresh();
+    expect((await sync.aheadFor(BOOK.id))!.there.position).toEqual(at(2, 0, 0));
+    expect(remote.progress.get(BOOK.id)!.position).toEqual(at(2, 0, 0));
+  });
+});

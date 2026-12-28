@@ -592,6 +592,35 @@ test.describe('with accounts switched on', () => {
     await expect.poll(() => accountOffset(user.id), { timeout: 25_000 }).toBe('The '.length);
   });
 
+  test('the question goes away when the other browser has moved back, and progress is sent again', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const user = await verifiedAccount('ahead-withdrawn');
+    const one = await typeThreeWordsElsewhere(browser, user);
+
+    const two = await (await browser.newContext()).newPage();
+    await two.goto(SITE);
+    await typingReady(two);
+    await importBook(two);
+    await two.keyboard.type('The ');
+    await signIn(two, user.email, user.password);
+    const question = two.getByRole('alert').filter({ hasText: 'Another device is further on' });
+    await expect(question).toBeVisible();
+
+    // Browser one starts over and types one word, so both are at the same place.
+    await one.getByRole('button', { name: 'Restart' }).click();
+    await one.keyboard.type('The ');
+    await expect.poll(() => accountOffset(user.id), { timeout: 25_000 }).toBe('The '.length);
+
+    // Opening the book again asks the account how things stand.
+    await two.getByRole('button', { name: 'Library', exact: true }).click();
+    await two.getByRole('button', { name: 'Continue sea' }).click();
+    await expect(two.locator('.ts')).toHaveClass(/ts-focused/);
+    await expect(question).toHaveCount(0);
+    await two.keyboard.type('colour ');
+    await expect.poll(() => accountOffset(user.id), { timeout: 25_000 }).toBe('The colour '.length);
+    await expect(question).toHaveCount(0);
+  });
+
   /** Three chapters, the second a page number that the importer took for a heading. */
   const PAGES = '# The Start\n\nThe colour of the sea was grey.\n\n# 117\n\nMind the gap.\n\n# The Next\n\nIt came back at noon.';
 

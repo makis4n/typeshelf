@@ -71,7 +71,7 @@ export interface WordDelta {
 /** A session as the typing view reports it; the store adds the device. */
 export type NewSession = Omit<SessionRecord, 'deviceId'>;
 
-type Verdict = 'keep-local' | 'take-remote' | 'ask';
+type Verdict = 'keep-local' | 'take-remote' | 'ask' | 'withdraw';
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -411,6 +411,8 @@ export class UserStore {
    * - `ask`: this device stays where it is and remembers the other place,
    *   so the reader can be asked when the book is opened. Until they have
    *   answered, this device's place is not sent (see `sendable`).
+   * - `withdraw`: the open question no longer holds. It is dropped, which
+   *   also lets this device's place be sent again.
    * - `keep-local`: nothing changes.
    *
    * @param as the account doing the weighing; nothing happens if the store is no longer its own
@@ -439,6 +441,9 @@ export class UserStore {
         deviceId: remote.deviceId,
       };
       store.put({ ...local, ahead });
+    } else if (verdict === 'withdraw' && local) {
+      const { ahead: _ahead, ...rest } = local;
+      store.put(rest);
     }
     await finished(tx);
     return verdict;

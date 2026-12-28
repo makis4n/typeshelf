@@ -520,6 +520,19 @@ describe('reconcileProgress', () => {
     expect(await store.progress('book-1')).toBeUndefined();
   });
 
+  it('drops only the question on withdraw, and lets the place be sent again', async () => {
+    const store = await openStore();
+    const saved = await store.saveProgress(book(), at(1, 0, 0), 1000);
+    await store.reconcileProgress(remoteRecord(), () => 'ask');
+    expect(await store.sendable()).toEqual([]);
+
+    const verdict = await store.reconcileProgress(remoteRecord(), () => 'withdraw');
+
+    expect(verdict).toBe('withdraw');
+    expect(await store.progress('book-1')).toEqual(saved);
+    expect((await store.sendable()).map((entry) => entry.ref)).toEqual(['book-1']);
+  });
+
   it('changes nothing on keep-local', async () => {
     const store = await openStore();
     const saved = await store.saveProgress(book(), at(1, 0, 0), 1000);

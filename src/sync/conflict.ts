@@ -5,6 +5,8 @@
  * 1. If another device is further on in the book, never jump there silently:
  *    the reader is asked "continue from there?" when the book is opened.
  * 2. Otherwise the most recent save wins.
+ * 3. A question is only open for as long as the account's place is still
+ *    further on. If the other device has moved back since, it is withdrawn.
  */
 
 import type { Position } from '../book/types';
@@ -21,7 +23,9 @@ export type Resolution =
   /** Move to the account's place without asking. */
   | 'take-remote'
   /** Another device is further on: keep this device's place and ask the reader. */
-  | 'ask';
+  | 'ask'
+  /** The open question no longer holds: drop it and keep this device's place. */
+  | 'withdraw';
 
 /**
  * Decide what to do with the account's copy of a reader's place.
@@ -36,12 +40,19 @@ export function resolveProgress(local: ProgressRecord | undefined, remote: Progr
   // The account is only echoing this device's own save.
   if (remote.deviceId === deviceId) return 'keep-local';
 
+  const open = local.ahead;
+  // An answer that was overtaken on its way: the question is about a later save than this one.
+  if (open && remote.updatedAt < open.updatedAt) return 'keep-local';
+
   const order = comparePositions(remote.position, local.position);
-  if (order === 0) return 'keep-local';
+  const stay = open ? 'withdraw' : 'keep-local';
+  if (order === 0) return stay;
   if (order > 0) {
+    // The same question is not raised twice.
+    if (open && saveTag(open) === saveTag(remote)) return 'keep-local';
     // Asked already, and the answer was no.
-    return local.declined === saveTag(remote) ? 'keep-local' : 'ask';
+    return local.declined === saveTag(remote) ? stay : 'ask';
   }
   // The other device is further back: the most recent save wins.
-  return remote.updatedAt > local.updatedAt ? 'take-remote' : 'keep-local';
+  return remote.updatedAt > local.updatedAt ? 'take-remote' : stay;
 }

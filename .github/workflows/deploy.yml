@@ -1,0 +1,135 @@
+# Tests every pull request and every push to main. A push to main that passes
+# is deployed: first the book Worker, then the site.
+#
+# The deploy needs two repository secrets, CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID. Pull requests never see them.
+#
+# Actions are pinned to exact commits, because the deploy job holds the token.
+name: Test and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PNPM_VERSION: 11.24.0
+  NODE_VERSION: 24
+  WRANGLER_VERSION: 4.177.0
+  SITE: https://typeshelf.makis4n.workers.dev
+  BOOKS: https://typeshelf-books.makis4n.workers.dev
+
+jobs:
+  unit:
+    name: Types and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Uses the Chrome that comes with the runner. The account tests need the local Supabase stack, so they are
+      # skipped here: run them with `pnpm db:start` before merging a change to accounts or sync.
+      - run: pnpm test:e2e --retries=1
+
+  deploy:
+    name: Deploy
+    needs: [unit, browser]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One deploy at a time, and never cut one off half way.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - name: Check that the Cloudflare secrets are set
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$ACCOUNT" ]; then
+            echo "::error::Add the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, then run this again."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # Gutenberg rebuilds its catalogue weekly and asks not to be fetched from more often than that.
+      - name: Name this week
+        id: week
+        run: echo "name=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: catalogue
+        with:
+          path: public/catalogue.json
+          key: catalogue-${{ steps.week.outputs.name }}-${{ hashFiles('scripts/build-catalogue.ts', 'src/gutenberg/catalogue.ts') }}
+      - name: Build the catalogue
+        if: steps.catalogue.outputs.cache-hit != 'true'
+        run: pnpm catalogue
+
+      - run: pnpm build
+
+      - name: Deploy the book Worker
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm dlx "wrangler@$WRANGLER_VERSION" deploy
+      - name: Deploy the site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm dlx "wrangler@$WRANGLER_VERSION" deploy
+
+      - name: Check that the new version is up
+        run: |
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors "$BOOKS/health"
+          script=$(grep -o '/assets/index-[^"]*\.js' dist/index.html)
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors -o /dev/null "$SITE$script"
+          for _ in $(seq 1 20); do
+            if curl -fsS "$SITE/" | grep -qF "$script"; then echo "$SITE serves $script"; exit 0; fi
+            sleep 3
+          done
+          echo "::error::$SITE does not serve the new version yet"
+          exit 1

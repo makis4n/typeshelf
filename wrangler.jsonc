@@ -1,6 +1,7 @@
 // The site: the built files, served as they are. The book service has its own config in `worker/`.
 //
-// To deploy, set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, then:
+// A push to main deploys both (`.github/workflows/deploy.yml`).
+// To deploy by hand, set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, then:
 //   pnpm catalogue && pnpm build && pnpm dlx wrangler deploy
 {
   "name": "typeshelf",

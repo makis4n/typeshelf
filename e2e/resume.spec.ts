@@ -386,3 +386,222 @@ test('typing the sample keeps no place', async ({ page }) => {
   expect(await storedPlace(page)).toBeUndefined();
   expect(await page.evaluate(() => localStorage.getItem('typeshelf:reading'))).toBeNull();
 });
+
+/** A preface and two chapters, as many Gutenberg books open. */
+const PREFACED = [
+  '# Preface',
+  'A few words from the translator.',
+  '# One',
+  'The boats came home before dark.',
+  '# Two',
+  'It left again at noon.',
+].join('\n\n');
+
+async function importPrefaced(page: Page): Promise<void> {
+  await openImport(page);
+  await pick(page, 'tale.md', strToU8(PREFACED), 'text/markdown');
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await expect(page.locator('.ts')).toHaveClass(/ts-focused/);
+}
+
+const undoSkip = (page: Page) => page.getByRole('button', { name: 'Undo skip' });
+
+test('skip leaves a preface for the first chapter, and a reload stays there', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(page.locator('.book p')).toHaveText('One');
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 0 });
+
+  // The keyboard is on the text at once, and typing ends the offer to undo.
+  await expect(undoSkip(page)).toBeVisible();
+  await page.keyboard.type('The ');
+  await expect(typed(page)).toHaveCount(3);
+  await expect(undoSkip(page)).toHaveCount(0);
+
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 'The '.length });
+  await reload(page, 'tale');
+  await expect(page.locator('.book p')).toHaveText('One');
+  await expect(typed(page)).toHaveCount(3);
+});
+
+test('undo skip goes back to the word the reader was on, after any number of skips', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.keyboard.type('A few ');
+  const before = { chapter: 0, paragraph: 0, char: 'A few '.length };
+  await waitForPlace(page, before);
+
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await page.getByRole('button', { name: 'Skip to Two' }).click();
+  await expect(page.locator('.book p')).toHaveText('Two');
+  // The last section has nothing after it to skip to.
+  await expect(page.getByRole('button', { name: /^Skip to/ })).toHaveCount(0);
+  await waitForPlace(page, { chapter: 2, paragraph: 0, char: 0 });
+
+  await undoSkip(page).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await expect(typed(page)).toHaveCount(letters('A few'));
+  await waitForPlace(page, before);
+  await expect(undoSkip(page)).toHaveCount(0);
+  await page.keyboard.type('words ');
+  await expect(typed(page)).toHaveCount(letters('A few words'));
+});
+
+test('skipping from a chapter being typed again puts the saved place back on undo', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(page.locator('.book p')).toHaveText('One');
+  await page.keyboard.type('The boats ');
+  const saved = { chapter: 1, paragraph: 0, char: 'The boats '.length };
+  await waitForPlace(page, saved);
+
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'tale: chapters' }).click();
+  await page.getByRole('button', { name: 'Type Preface again' }).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+
+  // The first skip lands on the saved place without moving it; the second moves it.
+  await page.getByRole('button', { name: 'Skip to One' }).click();
+  await expect(typed(page)).toHaveCount(letters('The boats'));
+  await page.getByRole('button', { name: 'Skip to Two' }).click();
+  await waitForPlace(page, { chapter: 2, paragraph: 0, char: 0 });
+
+  await undoSkip(page).click();
+  await expect(page.locator('.book p')).toHaveText('Preface');
+  await waitForPlace(page, saved);
+});
+
+test('the sample has nothing to skip', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.ts-para').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Skip to/ })).toHaveCount(0);
+});
+
+/**
+ * Hands this browser's store to another owner, as a sign-out or sign-in in another tab does when this
+ * page misses the news. `null` is a guest. With `wipe`, the last owner's contents go too.
+ */
+async function handStoreTo(page: Page, owner: string | null, wipe: boolean): Promise<void> {
+  await page.evaluate(
+    ([owner, wipe]) =>
+      new Promise<void>((resolve, reject) => {
+        const opening = indexedDB.open('typeshelf-user');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const stores = Array.from(db.objectStoreNames);
+          const transaction = db.transaction(stores, 'readwrite');
+          if (wipe) for (const name of stores) transaction.objectStore(name).clear();
+          if (owner !== null) transaction.objectStore('meta').put(owner, 'owner');
+          transaction.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+        };
+      }),
+    [owner, wipe] as const,
+  );
+}
+
+const part = (page: Page) => page.locator('.book p');
+const skipTo = (page: Page, title: string) => page.getByRole('button', { name: `Skip to ${title}` });
+
+for (const next of ['someone-else', null]) {
+  test(`a second skip never saves for the store's next owner (${next ?? 'a guest'})`, async ({ page }) => {
+    await page.goto('/');
+    await importPrefaced(page);
+    await handStoreTo(page, 'first-reader', false);
+    await page.keyboard.type('A few ');
+    await waitForPlace(page, { chapter: 0, paragraph: 0, char: 'A few '.length });
+    await skipTo(page, 'One').click();
+    await waitForPlace(page, { chapter: 1, paragraph: 0, char: 0 });
+
+    await handStoreTo(page, next, true);
+    await skipTo(page, 'Two').click();
+    await expect(page.locator('.book h1')).toHaveText('Pride and Prejudice');
+    await expect(undoSkip(page)).toHaveCount(0);
+    // Give a wrongly made save time to land.
+    await page.waitForTimeout(500);
+    expect(await storedPlace(page)).toBeUndefined();
+  });
+}
+
+test("the next chapter button never saves for the store's next owner", async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await handStoreTo(page, 'first-reader', false);
+  await page.keyboard.type('A few words from the translator.');
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 0 });
+
+  await handStoreTo(page, 'someone-else', true);
+  await page.getByRole('button', { name: 'Next chapter' }).click();
+  await expect(page.locator('.book h1')).toHaveText('Pride and Prejudice');
+  await page.waitForTimeout(500);
+  expect(await storedPlace(page)).toBeUndefined();
+});
+
+test('a restart, a spelling change and a refused key all leave undo skip in place', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await openSettings(page);
+  await setting(page, 'Stop on error', 'Letter').click();
+  await closeSettings(page);
+  await page.keyboard.type('A few ');
+  const before = { chapter: 0, paragraph: 0, char: 'A few '.length };
+  await waitForPlace(page, before);
+  await skipTo(page, 'One').click();
+  await expect(undoSkip(page)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Restart' }).click();
+  await expect(undoSkip(page)).toBeVisible();
+  await chooseSpelling(page, 'British');
+  await expect(undoSkip(page)).toBeVisible();
+  await page.keyboard.type('x');
+  await expect(undoSkip(page)).toBeVisible();
+
+  await undoSkip(page).click();
+  await expect(part(page)).toHaveText('Preface');
+  await expect(typed(page)).toHaveCount(letters('A few'));
+  await waitForPlace(page, before);
+});
+
+test('undo skip goes back to a finished section that was being typed again', async ({ page }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.keyboard.type('A few words from the translator.');
+  const saved = { chapter: 1, paragraph: 0, char: 0 };
+  await waitForPlace(page, saved);
+  await page.getByRole('button', { name: 'Type it again' }).click();
+  await skipTo(page, 'One').click();
+  await expect(part(page)).toHaveText('One');
+
+  await undoSkip(page).click();
+  await expect(part(page)).toHaveText('Preface');
+  expect(await storedPlace(page)).toEqual(saved);
+});
+
+test('undo skip does not overwrite newer progress from another tab', async ({ page, context }) => {
+  await page.goto('/');
+  await importPrefaced(page);
+  await page.keyboard.type('A few ');
+  await waitForPlace(page, { chapter: 0, paragraph: 0, char: 'A few '.length });
+  await skipTo(page, 'One').click();
+  await waitForPlace(page, { chapter: 1, paragraph: 0, char: 0 });
+
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(part(other)).toHaveText('One');
+  await expect(other.locator('.ts')).toHaveClass(/ts-focused/);
+  await other.keyboard.type('The boats ');
+  const newer = { chapter: 1, paragraph: 0, char: 'The boats '.length };
+  await waitForPlace(other, newer);
+
+  await page.bringToFront();
+  await undoSkip(page).click();
+  await expect(part(page)).toHaveText('Preface');
+  await page.waitForTimeout(500);
+  expect(await storedPlace(page)).toEqual(newer);
+});

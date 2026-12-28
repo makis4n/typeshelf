@@ -162,6 +162,15 @@ export function App() {
   /** True from a restart that left a saved place behind until the next key press: reloading still undoes it. */
   const [restartNote, setRestartNote] = createSignal(false);
 
+  /** Where the reader was before skipping, until a key is typed: "Undo skip" goes back there. */
+  const [skippedFrom, setSkippedFrom] = createSignal<{
+    /** What to show again. */
+    place: Position;
+    revisit: boolean;
+    /** The saved place to put back. */
+    saved: Position;
+  } | null>(null);
+
   /** Saves the place in the open book. Undefined for the sample. */
   let keeper: PlaceKeeper | undefined;
   /** The chapter on the page as printed, which saved places are measured against (see `book/place.ts`). */
@@ -194,7 +203,11 @@ export function App() {
       {
         onChange: (change) => {
           if (change.kind === 'finished') publish();
-          if (change.kind !== 'none') setRestartNote(false);
+          if (change.kind !== 'none') {
+            setRestartNote(false);
+            // A refused key leaves the text as it was, so the way back stays too.
+            if (change.kind !== 'rejected') setSkippedFrom(null);
+          }
           notePlace(change);
         },
       },
@@ -283,6 +296,7 @@ export function App() {
       revisit,
     });
     stale = false;
+    setSkippedFrom(null);
     setView({ name: 'typing' });
     start({ place: place ? at : undefined });
   };
@@ -316,6 +330,9 @@ export function App() {
       if (keeper === next) sessionOver();
     });
     const saved = await next.read();
+    // The new keeper writes for whoever owns the store now. If that is no longer who was reading here (they signed
+    // out in another tab), the old keeper finds out from this read, and `sessionOver` calls this opening off.
+    await keeper?.read();
     if (turn !== opening) return;
     if (choice?.seen) {
       const seen = choice.seen.saved;
@@ -360,6 +377,7 @@ export function App() {
     opening += 1; // a book still on its way in must not land on top
     keeper = undefined;
     setAhead(null);
+    setSkippedFrom(null);
     rememberBook(null);
     if (!reading().book && engine) return;
     setReading({ ...sample, index: 0 });
@@ -463,6 +481,56 @@ export function App() {
     const { book, index, shown } = reading();
     const next = shown?.[index + 1];
     if (book && next) void openBook(book, { first: next.first });
+  };
+
+  /** The section after this one, as the Skip button names it. */
+  const nextTitle = () => {
+    const { book, index, shown } = reading();
+    const title = shown?.[index + 1]?.title.trim() ?? '';
+    return title === '' || title === book?.title ? `Chapter ${index + 2}` : title;
+  };
+
+  /**
+   * Leave the rest of this section (a preface, say) and start the next one.
+   * The reader's place moves with them, so where they were is kept for "Undo skip".
+   */
+  const skip = async () => {
+    const { book, index, shown, revisit } = reading();
+    const next = shown?.[index + 1];
+    const mine = keeper;
+    if (!book || !shown || !next || !mine || !printed || !engine) return;
+    const onPage = toBook(shown, positionAtWordStart(printed, index, engine.wordIndex));
+    await mine.settled();
+    // Several skips in a row are undone together, back to the last word typed.
+    let from = skippedFrom();
+    if (from) {
+      const moved = await mine.movedElsewhere();
+      if (moved) from = { ...from, revisit: true, saved: moved };
+    } else {
+      const saved = (await mine.read()) ?? onPage;
+      // After a restart the saved place is further on in this section than the page. It is the one to come back to.
+      const place = !revisit && toShown(shown, saved).chapter === index ? saved : onPage;
+      from = { place, revisit: revisit === true, saved };
+    }
+    if (keeper !== mine || reading().index !== index) return;
+    await openBook(book, { first: next.first });
+    if (reading().book?.id === book.id && reading().index === index + 1) setSkippedFrom(from);
+  };
+
+  const undoSkip = async () => {
+    const book = reading().book;
+    const from = skippedFrom();
+    const mine = keeper;
+    if (!book || !from || !mine) return;
+    const turn = ++opening; // a book still on its way in must not land on top
+    setSkippedFrom(null);
+    await mine.settled();
+    // Another tab or device has moved the reader's place since the skip. That newer place stands,
+    // and the section is shown again without moving it.
+    const moved = await mine.movedElsewhere();
+    if (turn !== opening || keeper !== mine) return;
+    if (!moved) mine.save(from.saved);
+    showChapter(book, from.place, from.revisit || moved !== undefined);
   };
 
   /** The chapters named in the "continue from there?" question, numbered as this device shows them. */
@@ -621,6 +689,21 @@ export function App() {
         </button>
         <nav class="controls" aria-label="Page actions">
           <Show when={typing()}>
+            <Show when={skippedFrom()}>
+              <button type="button" onClick={() => void undoSkip()}>
+                Undo skip
+              </button>
+            </Show>
+            <Show when={hasNextChapter() && !stats().finished}>
+              <button
+                type="button"
+                aria-label={`Skip to ${nextTitle()}`}
+                title={`Skip to ${nextTitle()}`}
+                onClick={() => void skip()}
+              >
+                Skip
+              </button>
+            </Show>
             <button type="button" onClick={restart}>
               Restart
             </button>

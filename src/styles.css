@@ -161,6 +161,54 @@ button.icon {
   padding: 0.4rem;
 }
 
+/* The label of an icon button. The browser's own tooltip is small and takes a second to appear. */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 18rem;
+  padding: 0.4rem 0.6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--bg);
+  line-height: 1.2;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* In a narrow window a long label could leave the page, so all of them end at the page's right margin. */
+@media (max-width: 34rem) {
+  .top {
+    position: relative;
+  }
+
+  .top [data-tip] {
+    position: static;
+  }
+}
+
+/* Only where there is a real pointer: on a touch screen a tap would leave the label showing. */
+@media (hover: hover) {
+  [data-tip]:hover::after {
+    visibility: visible;
+  }
+}
+
+[data-tip]:focus-visible::after {
+  visibility: visible;
+}
+
 /* ---- settings modal --------------------------------------------------------- */
 
 .settings {
@@ -324,6 +372,7 @@ button:disabled:hover {
   display: flex;
   gap: 2.25rem;
   margin: 1.4rem 0 0;
+  flex-wrap: wrap;
 }
 
 .meter dt {

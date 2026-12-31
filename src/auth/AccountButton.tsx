@@ -166,7 +166,7 @@ export function AccountButton(props: {
         <Show
           when={status() === 'guest'}
           fallback={
-            <button type="button" class="icon" aria-label="Account" title={signedInEmail()} onClick={open}>
+            <button type="button" class="icon" aria-label="Account" data-tip={signedInEmail()} onClick={open}>
               {/* Person outline from the Lucide icon set (ISC licence). */}
               <svg
                 viewBox="0 0 24 24"

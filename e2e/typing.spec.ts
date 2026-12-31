@@ -1013,3 +1013,59 @@ test('tape margin moves where the caret is held, and is only available in tape',
   await page.waitForTimeout(300);
   expect(await share()).toBeCloseTo(0.14, 2);
 });
+
+test('the icon buttons in the header say what they do on hover', async ({ page }) => {
+  await open(page);
+  const header = page.getByRole('navigation', { name: 'Page actions' });
+  for (const [name, label] of [
+    ['Restart', 'Restart'],
+    ['Library', 'Library'],
+    ['Import', 'Import a book'],
+    ['Settings', 'Settings'],
+  ] as const) {
+    const button = header.getByRole('button', { name, exact: true });
+    const shown = () =>
+      button.evaluate((el) => {
+        const tip = getComputedStyle(el, '::after');
+        return tip.visibility === 'visible' ? tip.content : null;
+      });
+    expect(await shown()).toBeNull();
+    await button.hover();
+    await expect.poll(shown).toBe(`"${label}"`);
+  }
+});
+
+test('a long hover label stays inside a narrow window', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  const second = 'CHAPTER II. In which a great many unexpected things happen';
+  const third = 'CHAPTER III. In which the travellers come home rather late';
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'Long.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(
+      `CHAPTER I. A start\n\nThe morning was bright.\n\n${second}\n\nThe rain came.\n\n${third}\n\nIt stopped.\n`,
+    ),
+  });
+  const skip = page.getByRole('button', { name: /^Skip to/ });
+  await expect(skip).toBeVisible();
+  /** How far the label reaches past either edge of the window. */
+  const outside = () =>
+    skip.evaluate((el) => {
+      const tip = getComputedStyle(el, '::after');
+      const holder = getComputedStyle(el).position === 'static' ? el.closest('header')! : el;
+      const right = holder.getBoundingClientRect().right - parseFloat(tip.right);
+      return Math.max(0, right - innerWidth, parseFloat(tip.width) - right);
+    });
+  for (const skipped of [false, true]) {
+    if (skipped) {
+      await skip.click();
+      await expect(page.getByRole('button', { name: 'Undo skip' })).toBeVisible();
+    }
+    for (const width of [360, 420, 500, 560]) {
+      await page.setViewportSize({ width, height: 700 });
+      await skip.hover();
+      expect(await outside(), `at ${width}px, skipped: ${skipped}`).toBe(0);
+    }
+  }
+});

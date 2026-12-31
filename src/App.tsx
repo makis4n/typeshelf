@@ -11,6 +11,7 @@ import { convertSpelling } from './engine/spelling';
 import { buildPassage, type Passage } from './engine/text';
 import { ImportDialog } from './import/ImportDialog';
 import { BookScreen } from './library/BookScreen';
+import { Icon } from './library/icons';
 import { Library } from './library/Library';
 import { Logo } from './Logo';
 import { sample } from './sample/pride-and-prejudice';
@@ -697,25 +698,38 @@ export function App() {
             <Show when={hasNextChapter() && !stats().finished}>
               <button
                 type="button"
+                class="icon"
                 aria-label={`Skip to ${nextTitle()}`}
-                title={`Skip to ${nextTitle()}`}
+                data-tip={`Skip to ${nextTitle()}`}
                 onClick={() => void skip()}
               >
-                Skip
+                <Icon name="skip" size={18} />
               </button>
             </Show>
-            <button type="button" onClick={restart}>
-              Restart
+            <button type="button" class="icon" aria-label="Restart" data-tip="Restart" onClick={restart}>
+              <Icon name="restart" size={18} />
             </button>
-            <button type="button" onClick={() => leaveTyping({ name: 'library' })}>
-              Library
+            <button
+              type="button"
+              class="icon"
+              aria-label="Library"
+              data-tip="Library"
+              onClick={() => leaveTyping({ name: 'library' })}
+            >
+              <Icon name="library" size={18} />
             </button>
           </Show>
-          <button type="button" onClick={() => setImporting(true)}>
-            Import
+          <button
+            type="button"
+            class="icon"
+            aria-label="Import"
+            data-tip="Import a book"
+            onClick={() => setImporting(true)}
+          >
+            <Icon name="import" size={18} />
           </button>
           <AccountButton onClose={() => giveBackKeyboard()} />
-          <button type="button" class="icon" aria-label="Settings" title="Settings" onClick={openSettings}>
+          <button type="button" class="icon" aria-label="Settings" data-tip="Settings" onClick={openSettings}>
             {/* Gear outline from the Lucide icon set (ISC licence). */}
             <svg
               viewBox="0 0 24 24"

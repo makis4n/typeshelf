@@ -38,6 +38,35 @@ const PATHS = {
       <path d="M12 17h.01" />
     </>
   ),
+  skip: () => (
+    <>
+      <path d="M5 4l10 8-10 8z" />
+      <path d="M19 5v14" />
+    </>
+  ),
+  restart: () => (
+    <>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+    </>
+  ),
+  library: () => (
+    <>
+      <path d="m16 6 4 14" />
+      <path d="M12 6v14" />
+      <path d="M8 8v12" />
+      <path d="M4 4v16" />
+    </>
+  ),
+  /* A page with a plus, not an upload arrow: an imported file never leaves the browser. */
+  import: () => (
+    <>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M9 15h6" />
+      <path d="M12 18v-6" />
+    </>
+  ),
 } satisfies Record<string, () => JSX.Element>;
 
 export function Icon(props: { name: keyof typeof PATHS; size?: number; class?: string }) {
